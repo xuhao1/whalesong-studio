@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Button, Select, TextArea, useProject, useStudio, useT } from '../ui'
 import { SpeechFence, SpeechIntent } from './policy'
 import { speechAudio } from './audio'
+import { speechReceipt } from './receipt'
 
 interface AuditionPreview { recipe: { recipeKey: string; synthesisText: string; effectiveStyle: string; voice: string; model: string }; revision: string; freshTakesAvailable: boolean; reusable: boolean }
 export function NativeAudition({ character, initialText = '', direction }: { character?: string; initialText?: string; direction?: string }) {
@@ -17,6 +18,7 @@ export function NativeAudition({ character, initialText = '', direction }: { cha
   const [error, setError] = useState('')
   const fence = useRef(new SpeechFence())
   const intent = useRef(new SpeechIntent())
+  const retryBeforeSend = useRef(false)
   const audio = useRef<HTMLAudioElement | null>(null)
   useEffect(() => () => { fence.current.invalidate(); audio.current?.pause() }, [root])
   const params = { root, text, ...(who ? { character: who } : {}), ...(direction !== undefined ? { direction } : {}) }
@@ -26,13 +28,17 @@ export function NativeAudition({ character, initialText = '', direction }: { cha
     try {
       if (!mode) { const next: AuditionPreview = await controller.api.call('voice.previewSpeech', params); if (current()) setPreview(next) }
       else if (preview?.freshTakesAvailable) {
+        setPath(undefined)
+        if (retryBeforeSend.current) { intent.current.completed(); retryBeforeSend.current = false }
         audio.current?.pause()
         const binding = JSON.stringify([params, mode, preview.revision, preview.recipe.recipeKey])
         const job = await controller.run('voice.audition', { ...params, mode, intentId: intent.current.get(binding, () => crypto.randomUUID()), expectedRevision: preview.revision, expectedRecipeKey: preview.recipe.recipeKey })
         if (!current()) return
         const output = job.result?.output as { path?: string; operation?: { state?: string } } | undefined
-        if (output?.operation?.state === 'completed') intent.current.completed()
-        if (output?.path) setPath(output.path)
+        const receipt = speechReceipt(output)
+        retryBeforeSend.current = receipt.retryBeforeSend
+        if (receipt.completed) { intent.current.completed(); if (output?.path) setPath(output.path) }
+        else setError(receipt.message)
       }
     } catch (reason) { if (current()) setError(reason instanceof Error ? reason.message : String(reason)) }
     finally { if (current()) setBusy(false) }

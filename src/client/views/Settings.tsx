@@ -855,7 +855,7 @@ function SettingsForm({ view, t }: { view: SettingsData; t: Translate }) {
           </OwnMark>
           {own.tts !== undefined ? (
             <div className="nv-own is-own nv-own-block">
-              <TtsSection value={own.tts} keys={keys} voices={(bookView?.voices ?? view.voices).map(voice => ({ id: voice.id, note: `${voice.note}${voice.accent !== undefined ? ` · ${voice.accent}` : ''}` }))} savedProvider={book?.tts?.provider ?? view.settings.tts.provider} t={t} onChange={(tts) => { updateOwn({ tts }) }} />
+              <TtsSection credentialRoot={bookRoot} value={own.tts} keys={keys} voices={(bookView?.voices ?? view.voices).map(voice => ({ id: voice.id, note: `${voice.note}${voice.accent !== undefined ? ` · ${voice.accent}` : ''}` }))} savedProvider={book?.tts?.provider ?? view.settings.tts.provider} t={t} onChange={(tts) => { updateOwn({ tts }) }} />
             </div>
           ) : null}
           <OwnMark own={own.sound !== undefined} scope={scope} t={t}>
@@ -1871,7 +1871,7 @@ function ttsDefaults(provider: TtsProviderKind, previous: TtsSettings): TtsSetti
   }
 }
 
-function TtsSection({ value, keys, voices, savedProvider, onChange, t }: { value: TtsSettings; keys: KeyBag; voices: { id: string; note: string }[]; savedProvider: TtsProviderKind; onChange: (value: TtsSettings) => void; t: Translate }) {
+function TtsSection({ value, keys, voices, savedProvider, onChange, t, credentialRoot }: { credentialRoot?: string; value: TtsSettings; keys: KeyBag; voices: { id: string; note: string }[]; savedProvider: TtsProviderKind; onChange: (value: TtsSettings) => void; t: Translate }) {
   const id = useId()
   const [listed, setListed] = useState<EndpointModel[]>([])
   const inWords = value.provider === 'qwen-audiogen'
@@ -1950,7 +1950,7 @@ function TtsSection({ value, keys, voices, savedProvider, onChange, t }: { value
           </>
         ) : null}
       </div>
-      <NativeSpeechSettings value={value} onChange={onChange} />
+      <NativeSpeechSettings value={value} onChange={onChange} credentialRoot={credentialRoot} />
       <NarratorPitch value={value} onChange={onChange} />
       {value.provider !== 'none' ? (
         <>

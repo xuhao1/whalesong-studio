@@ -6,6 +6,7 @@ import type { LinePlayer } from '../stage/player'
 import { SpeechFence, SpeechIntent } from './policy'
 import { DeliveryGuidance } from './Delivery'
 import { speechAudio } from './audio'
+import { speechReceipt } from './receipt'
 
 interface Preview {
   recipe: { synthesisText: string; effectiveStyle: string; recipeKey: string; voice: string; model: string }
@@ -36,6 +37,7 @@ export function NativeSpeechLine({ line, chapter, player, onChanged }: { line: A
   const [error, setError] = useState('')
   const fence = useRef(new SpeechFence())
   const intent = useRef(new SpeechIntent())
+  const retryBeforeSend = useRef(false)
   const saved = useRef<string>()
   const audio = useRef<HTMLAudioElement | null>(null)
   useEffect(() => () => { fence.current.invalidate(); audio.current?.pause() }, [root, chapter, line.id])
@@ -70,11 +72,15 @@ export function NativeSpeechLine({ line, chapter, player, onChanged }: { line: A
       setPreview(value)
       throw Error('The exact request changed. Review this preview before generating; no paid intent was submitted.')
     }
+    if (retryBeforeSend.current) { intent.current.completed(); retryBeforeSend.current = false }
     const binding = JSON.stringify([root, chapter, line.id, mode, value.revision, value.recipe.recipeKey])
     const job = await controller.run('audio.generateRecording', { ...params, mode, intentId: intent.current.get(binding, () => crypto.randomUUID()), expectedRevision: value.revision, expectedRecipeKey: value.recipe.recipeKey })
     if (!current()) return
     const output = job.result?.output as { operation?: { state?: string } } | undefined
-    if (output?.operation?.state === 'completed') intent.current.completed()
+    const receipt = speechReceipt(output)
+    retryBeforeSend.current = receipt.retryBeforeSend
+    if (receipt.completed) intent.current.completed()
+    else setError(receipt.message)
     onChanged(); await inspect(current)
   })
   return <details className="nv-native-speech">
