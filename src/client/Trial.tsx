@@ -19,6 +19,8 @@ import { ImageModelField, ModelField, speechEndpoint, speechSuggestions, withSpe
 import { DraftMaterial, useMaterialBy, wayWord, type MaterialBy } from './Material'
 import { Button, Chip, cx, Field, Modal, recall, remember, Select, Spinner, TextArea, TextInput, useLoad, useMediaUrl, useProject, useSnapshot, useStudio, useT } from './ui'
 import { useVersionColumns, versionWhen } from './Versions'
+import { useNativeSpeech } from './native/useNative'
+import { NativeAudition } from './native/Audition'
 
 /**
  * What a dialog started, by what it draws: found again when the dialog is opened again on the same thing — the jobs
@@ -431,7 +433,14 @@ interface VoiceRow { key: string; of: string; label: string; tts: SpeechTrial['t
  * The same words spoken by each of several speech setups, to be listened to side by side.
  * @param of.character - whose line it is to begin with; the narrator's otherwise. `of.text`: the words to begin with.
  */
-export function SpeechTrialDialog({ of, onClose, onChanged }: { of: { character?: { id: string; name: string }; text?: string; direction?: string }; onClose: () => void; onChanged?: () => void }) {
+export function SpeechTrialDialog(props: { of: { character?: { id: string; name: string }; text?: string; direction?: string }; onClose: () => void; onChanged?: () => void }) {
+  const native = useNativeSpeech()
+  const t = useT()
+  if (native) return <Modal title={t('原生 Gemini 试听', 'Native Gemini audition')} onClose={props.onClose}><NativeAudition character={props.of.character?.id} initialText={props.of.text} direction={props.of.direction} /></Modal>
+  return <LegacySpeechTrialDialog {...props} />
+}
+
+function LegacySpeechTrialDialog({ of, onClose, onChanged }: { of: { character?: { id: string; name: string }; text?: string; direction?: string }; onClose: () => void; onChanged?: () => void }) {
   const { controller } = useStudio()
   const t = useT()
   const { root, project } = useProject()

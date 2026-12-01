@@ -283,7 +283,7 @@ export async function publishSite(core: NovelCore, runtime: ProjectRuntime, para
   let done = 0
   for (const ref of [...listed, ...(ways?.chapters ?? [])]) {
     task?.signal?.throwIfAborted()
-    const full = await readChapter(runtime, ref.id, settings.tts)
+    const full = await readChapter(runtime, ref.id, settings.tts, core, true)
     if (full === undefined) continue
     const { script, board, video, ...rest } = full
     const chapter: SharedChapterData = {
@@ -326,7 +326,7 @@ export async function publishSite(core: NovelCore, runtime: ProjectRuntime, para
   if (params.sides !== false) {
     const sides = await listSides(runtime)
     for (const ref of sides) {
-      const side = await readSide(runtime, ref.id)
+      const side = await readSide(runtime, ref.id, core, true)
       if (side === undefined) continue
       for (const path of sideMedia(side)) media.add(path)
       answers.push({ path: `data/${id}/sides/${ref.id}.json`, data: { play: side } })

@@ -9,6 +9,7 @@
  *   ROLE_LABELS…     how parts are called, and where somebody stands at a chapter of a line
  */
 import { ImageTrialDialog, ManyModels, SpeechTrialDialog, type DrawAsk } from '../Trial'
+import { useNativeSpeech } from '../native/useNative'
 import { GuidePictures, useGiven, type SheetLender } from '../Guides'
 import { ReadyPicture } from '../ReadyPicture'
 import { PortraitInText } from '../Figures'
@@ -512,7 +513,9 @@ function CharacterEditor({ card, lives, onDeleted }: { card: CharacterCard; live
   const designing = useRunningJob(job => job.kind === 'audio' && job.title === 'design voice' && job.target === card.id) !== undefined
   const [sample, setSample] = useState<{ path: string; at: number } | undefined>()
   const [voicing, setVoicing] = useState(false)
+  const native = useNativeSpeech()
   const audition = (): Promise<unknown> | undefined => {
+    if (native) { setVoicing(true); return undefined }
     if (!controller.need('tts')) return undefined
     return controller.guard(async () => {
       // By character, so what is heard is the voice their lines will have — the one on the card, or the one cast for them.

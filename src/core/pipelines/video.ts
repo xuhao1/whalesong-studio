@@ -25,7 +25,7 @@ import { ProjectError } from '../project'
 import { L, promptLanguage } from '../render'
 import { argText, type RoleTool } from '../roles'
 import { findProgram } from '../util/program'
-import { isSkipped } from './audio'
+import { audibleScript, isSkipped } from './audio'
 
 // ───────────────────────────── the tools on this computer ─────────────────────────────
 
@@ -114,8 +114,9 @@ export async function videoMaterials(core: NovelCore, runtime: ProjectRuntime, c
   const chapter = await project.findChapter(chapterRef)
   if (chapter === undefined) throw new ProjectError('novel/not-found', `no chapter matches "${chapterRef}"`)
   const manifest = await project.manifest()
-  const script = await project.audioScript(chapter.plan.id)
-  if (script === undefined || script.lines.length === 0) throw new ProjectError('novel/empty', `chapter ${chapter.index} has no audio script yet — direct and voice it first (novel_audio action=script, then action=synthesize)`)
+  const savedScript = await project.audioScript(chapter.plan.id)
+  if (savedScript === undefined || savedScript.lines.length === 0) throw new ProjectError('novel/empty', `chapter ${chapter.index} has no audio script yet — direct and voice it first (novel_audio action=script, then action=synthesize)`)
+  const script = await audibleScript(core, runtime, savedScript)
   const settings = (await core.settingsOf(runtime)).tts
   const lines: VideoMaterials['lines'] = []
   let cursor = 0

@@ -35,6 +35,7 @@ import {
   type SealedStub, type SealSlot, type ShelfMark,
 } from './util/vault'
 import { PrivateShelf, type ShelfFile } from './shelf'
+import type { NativeSpeechRuntime } from './speech/runtime.mjs'
 
 /** A stub's seal as it stands once nothing is being sealed or unsealed any more. */
 function unpending(sealed: SealedStub['sealed']): SealedStub['sealed'] {
@@ -104,6 +105,31 @@ export class NovelCore {
   /** Roles that work as agents, where the Host can run them. */
   readonly roles: RoleRunner | undefined
   readonly credentials: KeySource
+  /** Lazily loaded only after this installation explicitly enables native Cloud. */
+  nativeSpeech: NativeSpeechRuntime | undefined
+  private readonly nativeSpeechRuntimes = new Map<string, Promise<NativeSpeechRuntime | undefined>>()
+
+  async ensureNativeSpeech(runtime?: ProjectRuntime): Promise<NativeSpeechRuntime | undefined> {
+    this.alive()
+    const settings = (await this.settingsOf(runtime)).tts
+    if (settings.provider !== 'gemini' || settings.nativeCloud?.enabled !== true) {
+      this.nativeSpeech = undefined
+      return undefined
+    }
+    const [major, minor] = process.versions.node.split('.').map(Number)
+    if ((major ?? 0) < 22 || major === 22 && (minor ?? 0) < 13) throw new Error('Native speech requires Node.js 22.13 or later with node:sqlite; existing providers remain available')
+    const config = settings.nativeCloud
+    const key = JSON.stringify(config)
+    let pending = this.nativeSpeechRuntimes.get(key)
+    if (!pending) {
+      pending = import('./speech/runtime.mjs').then(({ createNativeSpeech }) => createNativeSpeech({ config, stateDirectory: join(this.settings.folder, 'native-speech') }))
+      this.nativeSpeechRuntimes.set(key, pending)
+      pending.catch(() => { this.nativeSpeechRuntimes.delete(key) })
+    }
+    this.nativeSpeech = await pending
+    return this.nativeSpeech
+  }
+
   private readonly runtimes = new Map<string, Promise<ProjectRuntime | undefined>>()
   /** Manifest id → root of every project opened in this process; lets URLs name a project without its path. */
   /** Every call to a model, counted. */
@@ -189,6 +215,9 @@ export class NovelCore {
     this.disposed = true
     this.unsubscribe()
     this.jobs.cancelAll()
+    for (const pending of this.nativeSpeechRuntimes.values()) void pending.then(native => native?.close(), () => {}).catch(() => {})
+    this.nativeSpeechRuntimes.clear()
+    this.nativeSpeech = undefined
     for (const key of this.bookKeys.values()) key.fill(0)
     this.bookKeys.clear()
     this.deviceOnly.clear()
@@ -1025,6 +1054,7 @@ export class NovelCore {
    */
   async ttsProvider(runtime?: ProjectRuntime): Promise<TtsProvider | undefined> {
     const settings = (await this.settingsOf(runtime)).tts
+    if (settings.provider === 'gemini' && settings.nativeCloud?.enabled === true) throw new Error('Native Gemini requires explicit speech preview and generation intent; legacy dispatcher is disabled')
     const provider = createTtsProvider(settings, this.credentials)
     if (provider === undefined) return undefined
     const metered = meterSpeech(provider, settings.model ?? settings.provider, (event) => { this.usage.record(event) }, await this.bookTag(runtime))

@@ -303,7 +303,30 @@ export interface StoryboardSettings {
   maxPanels?: number
 }
 
+export interface DeliverySpec {
+  text?: string
+  pace?: 'slower' | 'natural' | 'faster'
+  emotion?: string
+  intensity?: 'restrained' | 'moderate' | 'strong'
+  accent?: string
+  pronunciation?: string
+}
+export interface LineDelivery {
+  mode: 'inherit' | 'append' | 'replace'
+  value?: DeliverySpec
+}
+export interface NativeCloudSettings {
+  enabled: boolean
+  projectId: string
+  location?: 'global'
+  /** Only the verified request schema is currently accepted. */
+  model?: 'gemini-3.8-flash-tts'
+  rpm?: number
+}
+
 export interface CharacterVoiceProfile {
+  delivery?: DeliverySpec
+  pitchSemitones?: number
   /** TTS provider id this voice belongs to. */
   provider?: string
   /** Provider voice id (a stock voice or one designed for this character). */
@@ -1735,7 +1758,7 @@ export const BOOK_IMAGE_KEYS: readonly (keyof BookImageSettings)[] = ['lead', 'p
 export const IMAGE_SERVICE_KEYS: readonly (keyof ImageSettings)[] = ['provider', 'baseURL', 'apiKeyRef', 'model', 'quality', 'local', 'promptTokens', 'promptCompact', 'promptWrite', 'promptLang', 'sizes', 'bridge', 'workflow', 'editWorkflow', 'textEncoder', 'vae', 'encoderType', 'python', 'device', 'dtype', 'steps', 'guidance', 'size', 'resolution', 'concurrency', 'references']
 
 /** The same of the speech settings: what belongs to the service that speaks. How the narrator is told to read is the author's, whoever reads. */
-export const TTS_SERVICE_KEYS: readonly (keyof TtsSettings)[] = ['provider', 'baseURL', 'apiKeyRef', 'model', 'sampleRate', 'designedVoiceModel', 'narratorVoice', 'defaultVoices']
+export const TTS_SERVICE_KEYS: readonly (keyof TtsSettings)[] = ['provider', 'baseURL', 'apiKeyRef', 'model', 'sampleRate', 'designedVoiceModel', 'narratorVoice', 'defaultVoices', 'nativeCloud']
 
 /** How an author's loose notes on a picture of somebody were sorted. */
 export interface SortedNotes {
@@ -1776,9 +1799,17 @@ export function referencesOf(value: unknown): number {
  * over WebSocket, `dashscope` Qwen-TTS with voice design, `openrouter`
  * OpenRouter's `/audio/speech`, `openai` any OpenAI-compatible `/audio/speech`.
  */
-export type TtsProviderKind = 'qwen-audiogen' | 'qwen-realtime' | 'dashscope' | 'openrouter' | 'openai' | 'none'
+export type TtsProviderKind = 'qwen-audiogen' | 'qwen-realtime' | 'dashscope' | 'openrouter' | 'openai' | 'gemini' | 'none'
 export interface TtsSettings {
   provider: TtsProviderKind
+  /** Explicit opt-in. ADC credentials are never stored in these settings. */
+  nativeCloud?: NativeCloudSettings
+  deliveryInstructions?: string
+  delivery?: DeliverySpec
+  narratorDelivery?: DeliverySpec
+  narratorPitchSemitones?: number
+  /** Internal voice-resolution switch; never a credential or activation receipt. */
+  nativeSpeechDelivery?: boolean
   /** HTTP(S) base for HTTP providers, WS(S) URL for realtime providers. */
   baseURL?: string
   /** Read the key from this environment variable / Harness credential instead of the one saved for the endpoint. */
@@ -2357,6 +2388,13 @@ export interface AudioLine {
   text: string
   /** Delivery direction: emotion, pace, volume. */
   direction?: string
+  delivery?: LineDelivery
+  speechRecipeKey?: string
+  selectedTakeId?: string
+  /** Immutable baseline; local pitch always derives from these original bytes. */
+  rawAudio?: string
+  rawRenderKey?: string
+  pitch?: { semitones: number; recipeKey?: string; baseSha256?: string; frameCount?: number; sampleRate?: number }
   /** Project-relative path of the synthesized segment. */
   audio?: string
   /** Duration in seconds once synthesized. */
@@ -2532,7 +2570,19 @@ export interface ComicBoard {
   note?: string
 }
 
-export interface PlayLine {
+export interface PlaySpeechRecording {
+  /** Canonical playback points to raw audio; audible DTOs may project a local derivative. */
+  audio?: string
+  rawAudio?: string
+  renderKey?: string
+  speechRecipeKey?: string
+  selectedTakeId?: string
+  speechProof?: { operationId: string; rawSha256: string; revision: string }
+  /** Captured only when this legacy recording was actually synthesized, never inferred on replay. */
+  legacySpeechProof?: { binding: string; recipeKey: string; rawSha256: string; asset: string }
+}
+
+export interface PlayLine extends PlaySpeechRecording {
   speaker: string
   /** Character id when the speaker has a card. */
   character?: string
@@ -2540,7 +2590,6 @@ export interface PlayLine {
   emotion?: string
   /** Stage direction shown beside the line. */
   action?: string
-  audio?: string
 }
 
 export interface PlayTurn {
@@ -2548,6 +2597,8 @@ export interface PlayTurn {
   /** What the player did to cause this turn (absent for the opening). */
   input?: { kind: 'say' | 'do' | 'choice' | 'direct'; text: string }
   narration?: string
+  narrationAudio?: string
+  narrationSpeech?: PlaySpeechRecording
   lines: PlayLine[]
   choices: string[]
   /** Set when the scene changed. */
