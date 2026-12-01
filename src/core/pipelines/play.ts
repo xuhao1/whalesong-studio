@@ -443,7 +443,8 @@ export async function voicePlayLine(core: NovelCore, runtime: ProjectRuntime, pa
   const choice = await preparePronunciationChoice(project, settings, baseChoice, { kind: line ? 'dialogue' : 'narration', text, ...(line?.character ? { speaker: line.character } : {}) }, { source: { type: 'play', id: session.id, lineId: `${turn.id}:${params.line}` }, context: { language: manifest.language, ...(!line ? { speaker: { type: 'narrator' as const, id: 'narrator' as const } } : line.character ? { speaker: { type: 'character' as const, id: line.character } } : {}) } })
   const key = hashText([settings.provider, choice.voice ?? '', choice.direction ?? '', text].join('|')).slice(0, 10)
   const relative = `audio/play/${session.id}/${key}.wav`
-  const binding = await legacyPlayBinding(core, runtime, params, JSON.stringify(withoutPitch({ settings, characters, choice, source: line ? [line.speaker, line.character, line.text, line.emotion, line.action] : turn.narration })))
+  // Bind source/voice evidence to the base choice; the recipe key below retains the actual guided direction.
+  const binding = await legacyPlayBinding(core, runtime, params, JSON.stringify(withoutPitch({ settings, characters, choice: baseChoice, source: line ? [line.speaker, line.character, line.text, line.emotion, line.action] : turn.narration })))
   let legacySpeechProof: PlaySpeechRecording['legacySpeechProof']
   if (!(await project.has(`assets/${relative}`))) {
     const ears = await earsFor(core, runtime)

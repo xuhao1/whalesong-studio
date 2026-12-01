@@ -17,6 +17,7 @@ import { encodeWav, parseWav } from '../src/core/media/wav'
 import { previewPlaySpeech, voicePlayLine, audiblePlaySession } from '../src/core/pipelines/play'
 import { commandPronunciations, readPronunciations } from '../src/core/pronunciation/store.mjs'
 import { sourceDigest } from '../src/core/pronunciation/sources.mjs'
+import { hashText } from '../src/shared/text'
 
 const owner = { kind: 'owner' } as const
 const text = '  Zyrr arrived — “here”.\n'
@@ -64,6 +65,58 @@ async function makeFixture() {
   }
   return { folder, project, first, second, mentioned, session, settings, journal, core, runtime, params, generate, reading, calls, bytes, entryId, counts: () => ({ auths, sends: calls.length, intents: journal.status().logicalIntents }) }
 }
+
+test.skipIf(!process.env.WHALESONG_PITCH_PYTHON)('non-native interactive pronunciation preserves base proof and guided recipe across pitched cached replay', async () => {
+  await fixture(async f => {
+    f.settings.provider = 'openai'
+    f.settings.model = 'gpt-4o-mini-tts'
+    f.settings.narratorVoice = 'alloy'
+    const card = await f.project.saveCharacter({ ...f.first, voiceProfile: { provider: 'openai', voice: 'alloy', instructions: 'Quiet synthetic delivery.', pitchSemitones: 0 } })
+    const requests: Array<{ text: string; direction?: string; voice?: string }> = []
+    Object.assign(f.core, { ttsProvider: async () => ({ kind: 'openai', synthesize: async (request: typeof requests[number]) => { requests.push(structuredClone(request)); return parseWav(f.bytes) } }), speechListener: async () => undefined })
+    const first = await voicePlayLine(f.core, f.runtime, f.params(), { origin: 'user' })
+    const narration = await voicePlayLine(f.core, f.runtime, f.params(-1), { origin: 'user' })
+    const spoken = requests.filter(request => request.text === text)
+    expect(spoken).toHaveLength(2)
+    for (const request of spoken) {
+      expect(request.text).toBe(text)
+      expect(request.voice).toBe('alloy')
+      expect(request.direction?.match(/Pronunciation dictionary/g)).toHaveLength(1)
+      expect(request.direction).toContain('Zyrr')
+      expect(request.direction).toContain('Zeerr')
+    }
+    const canonical = (await f.project.playSession(f.session.id))!
+    const proof = canonical.turns[0]!.lines[0]!.legacySpeechProof!
+    expect(proof).toBeDefined()
+    expect(proof.recipeKey).toBe(hashText(['openai', 'alloy', spoken[0]!.direction ?? '', text].join('|')))
+    const initialSends = requests.length
+    const raw = await f.project.readFile(first.path)
+    await f.project.saveCharacter({ ...card, voiceProfile: { ...card.voiceProfile, pitchSemitones: -1 } })
+    f.settings.narratorPitchSemitones = -1
+    const reopened = (await Project.open(f.project.root))!
+    try {
+      const runtime = { project: reopened } as ProjectRuntime
+      const replay = await voicePlayLine(f.core, runtime, f.params(), { origin: 'user' })
+      expect(replay.path).not.toBe(first.path)
+      expect((await voicePlayLine(f.core, runtime, f.params(), { origin: 'user' })).path).toBe(replay.path)
+      const narrationReplay = await voicePlayLine(f.core, runtime, f.params(-1), { origin: 'user' })
+      expect(narrationReplay.path).not.toBe(narration.path)
+      expect((await voicePlayLine(f.core, runtime, f.params(-1), { origin: 'user' })).path).toBe(narrationReplay.path)
+      expect(await reopened.readFile(first.path)).toEqual(raw)
+      expect((await reopened.playSession(f.session.id))!.turns[0]!.lines[0]!.legacySpeechProof).toEqual(proof)
+      for (const change of [{ text: 'Edited Zyrr.' }, { emotion: 'Angry' }, { character: f.second.id }]) {
+        const edited = structuredClone(canonical)
+        Object.assign(edited.turns[0]!.lines[0]!, change)
+        await reopened.savePlaySession(edited)
+        await expect(voicePlayLine(f.core, runtime, f.params(), { origin: 'user' })).rejects.toThrow(/provenance/)
+      }
+      await reopened.savePlaySession(canonical)
+      await reopened.saveCharacter({ ...card, voiceProfile: { ...card.voiceProfile, voice: 'echo', pitchSemitones: -1 } })
+      await expect(voicePlayLine(f.core, runtime, f.params(), { origin: 'user' })).rejects.toThrow(/provenance/)
+      expect(requests).toHaveLength(initialSends)
+    } finally { reopened.dispose() }
+  })
+})
 
 // This crosses the actual Node contracts, including full revision binding and the
 // separate baseDirection hand-off that prevents guiding an already-guided style.
