@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /** Tools for the story bible and the outline. */
+import { runPronunciationBibleAction } from '../../core/pronunciation/tools.mjs'
 import { deriveGrowth } from '../../core/pipelines/growth'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { acceptSuggestion, deriveTies, dismissSuggestion, expandCharacter, expandWorld, extractStyle, tidyWorld } from '../../core/pipelines/bible'
@@ -37,6 +38,7 @@ export function bibleTools(service: NovelService): ToolDefinition[] {
       description: [
         'Maintain the story bible: characters, world entries and style profiles.',
         '- action=save creates or updates one entry: pass only the fields that change; an empty string clears a field. `ref` names the entry to update (id, name or alias); omit it to create.',
+        '- action=pronunciation_read queries known approved/ignored terms (fields.query is a literal term, at most 160 characters). action=pronunciation_propose passes fields.proposals with saved source anchors for owner review; action=pronunciation_scan discovers obscure spellings locally (optional fields.chapterId). These actions cannot approve, override Ignore, edit prose or generate speech.',
         '- action=delete removes an entry.',
         '- action=merge (kind=world) makes several entries one — the same place, house or thing written down under different names: `ref` is the entry that stays, `fields.fold` lists the others (ids or names). Their names become its other names, their text is kept under their name in its own, and every tie, scene mark and picture that was theirs is its.',
         '- action=ties lists how the things of the world stand to each other — what is in what, where a house has its seat, who belongs to which house, lives where, holds what, each with the chapters it holds for — all of them, or those that name `ref`.',
@@ -60,7 +62,7 @@ export function bibleTools(service: NovelService): ToolDefinition[] {
       ].join('\n'),
       mutating: true,
       parameters: {
-        action: { type: 'string', required: true, enum: ['save', 'delete', 'merge', 'file', 'ties', 'tie', 'untie', 'derive_ties', 'tidy', 'pin', 'mark_life', 'expand', 'derive_visual', 'derive_scene', 'derive_growth', 'learn_style', 'accept_suggestion', 'dismiss_suggestion'] },
+        action: { type: 'string', required: true, enum: ['pronunciation_read', 'pronunciation_propose', 'pronunciation_scan', 'save', 'delete', 'merge', 'file', 'ties', 'tie', 'untie', 'derive_ties', 'tidy', 'pin', 'mark_life', 'expand', 'derive_visual', 'derive_scene', 'derive_growth', 'learn_style', 'accept_suggestion', 'dismiss_suggestion'] },
         kind: { type: 'string', enum: ['character', 'world', 'style'], description: 'Required except for the suggestion actions and the actions on ties (ties, tie, untie, derive_ties).' },
         ref: { type: 'string', description: 'Entry id or name; the suggestion id for the suggestion actions.' },
         fields: { type: 'object', additionalProperties: true, description: 'Fields to set (save), or {sample, name} for learn_style.' },
@@ -72,6 +74,10 @@ export function bibleTools(service: NovelService): ToolDefinition[] {
         const { project } = runtime
         const lang = promptLanguage((await project.manifest()).language)
         const fields = (args.fields ?? {}) as Record<string, unknown>
+        if (String(args.action).startsWith('pronunciation_')) {
+          const result = await runPronunciationBibleAction({ runtime, core: env.core, action: String(args.action), fields })
+          return { ...result, data: toJson(result.data) }
+        }
         if (args.action === 'accept_suggestion' || args.action === 'dismiss_suggestion') {
           if (args.ref === undefined) throw new ProjectError('novel/invalid', 'pass the suggestion id in `ref`')
           if (args.action === 'accept_suggestion') {

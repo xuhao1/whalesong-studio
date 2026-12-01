@@ -7,6 +7,7 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { changedBy } from './cause'
+import { runPronunciationJob } from './pronunciation/job.mjs'
 import type { CrewRun, JobInfo, JobKind, JobProgress } from '../shared/types'
 import { newId } from '../shared/text'
 import { anySignal, errorMessage, isAbort } from './util/async'
@@ -209,7 +210,7 @@ export class JobManager {
     const done = (async () => {
       try {
         // What the job changes in the book is on record as its doing — under its title — where a version is kept.
-        const value = await active.run(context, async () => await changedBy(`job-${spec.title}`, async () => await task(context)))
+        const value = await active.run(context, async () => await changedBy(`job-${spec.title}`, async () => await runPronunciationJob(context, async () => await task(context))))
         const { thinking: _thinking, ...info } = record.info
         record.info = { ...info, status: 'done', endedAt: new Date().toISOString() }
         return value

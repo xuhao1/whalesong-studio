@@ -36,6 +36,8 @@ import { looksFirst, referenceBrief, referenceTools } from './references'
 import { L, promptLanguage } from './render'
 import { argInt, argList, argText, type RoleInherit, type RoleOutcome, type RoleParameter, type RoleSkill, type RoleStep, type RoleTask, type RoleTool } from './roles'
 import { errorMessage, isAbort } from './util/async'
+import { PRONUNCIATION_ROLE_POLICY, capturePronunciationHandin, bufferRolePronunciations, pronunciationRoleTools } from './pronunciation/agents.mjs'
+import type { PronunciationProposal } from './pronunciation/dto.js'
 
 // ───────────────────────────── who they are ─────────────────────────────
 
@@ -148,7 +150,7 @@ This is a delegation: the showrunner (who talks with the author) or the author g
 - The other tools in your list are for when the work really needs them: every call stays on record, and every call costs time and money.
 - Handing in ends the work: do not repeat the result, and call nothing after it.`
   const craft = spec.craft?.[zh ? 0 : 1]
-  return craft !== undefined ? `${common}\n${craft}` : common
+  return `${craft !== undefined ? `${common}\n${craft}` : common}\n${PRONUNCIATION_ROLE_POLICY}`
 }
 
 // ───────────────────────────── their skills ─────────────────────────────
@@ -513,8 +515,12 @@ async function assignNow<T>(core: NovelCore, runtime: ProjectRuntime, task: Task
   let calls = 0
   // (A result that came of a plain call saw nothing of them, whatever an agent read before it fell through.)
   const looked = (cannot?: string): { referenced?: ReferencesLooked } => (first ? { referenced: cannot !== undefined ? { calls: 0, read: [], cannot } : { calls, read: [...new Set(looks)].slice(0, 16) } } : {})
+  let pronunciationProposals: PronunciationProposal[] = []
   const validate = (raw: unknown): T => {
-    const value = typeof raw === 'string' ? extractJson(raw) : raw
+    const decoded = typeof raw === 'string' ? extractJson(raw) : raw
+    const captured = capturePronunciationHandin(decoded)
+    pronunciationProposals = captured.proposals
+    const value = captured.value // original validator receives only its original hand-in
     return work.validate !== undefined ? work.validate(value) : value as T
   }
   const record = (run: CrewRun): CrewRun => {
@@ -544,6 +550,7 @@ async function assignNow<T>(core: NovelCore, runtime: ProjectRuntime, task: Task
         await work.check(value, true)
       }
     }
+    await bufferRolePronunciations(runtime.project, task, work.role, pronunciationProposals)
     // Asked in one request, with no tools: nothing of the references could be read, and that is said.
     return { value, run: record({ role: work.role, label: work.label, by: 'call', ...(note !== undefined ? { note } : {}) }), ...looked(L(lang, `${name}这次是一问一答、没有工具，查不了参考文献。`, `${name} worked in one plain call this time, with no tools: the references could not be read.`)) }
   }
@@ -571,6 +578,7 @@ async function assignNow<T>(core: NovelCore, runtime: ProjectRuntime, task: Task
       }
       const value = validate(declared ? args : args.result)
       if (work.check !== undefined) await work.check(value)
+      await bufferRolePronunciations(runtime.project, task, work.role, pronunciationProposals)
       delivered = { value }
       return L(lang, '收到，已通过检查。', 'Received and checked.')
     },
@@ -614,7 +622,7 @@ async function assignNow<T>(core: NovelCore, runtime: ProjectRuntime, task: Task
       ...(resume !== undefined ? { resume: resume.key } : {}),
       ...(work.keep !== undefined ? { keep: work.keep } : {}),
       ...(work.images !== undefined && work.images.length > 0 ? { images: work.images } : {}),
-      tools: [...counted([...bookTools(runtime, task.signal, work.line, work.texts), ...references.tools]), ...(work.tools ?? []), deliver],
+      tools: [...counted([...bookTools(runtime, task.signal, work.line, work.texts), ...references.tools]), ...pronunciationRoleTools(runtime, task, work.role), ...(work.tools ?? []), deliver],
       ...(skills.length > 0 ? { skills } : {}),
       inherit: plan.inherit,
       route,
@@ -654,7 +662,10 @@ async function assignNow<T>(core: NovelCore, runtime: ProjectRuntime, task: Task
   // A model that answered in its reply what it was to hand in through the tool has still done the work.
   if (outcome.text.length > 0) {
     try {
-      return { value: validate(outcome.text), run: record({ ...ran, note: L(lang, '结果是写在回答里的，没有通过交回工具。', 'The result came in the reply, not through the hand-in tool.') }), ...looked() }
+      const value = validate(outcome.text)
+      if (work.check !== undefined) await work.check(value)
+      await bufferRolePronunciations(runtime.project, task, work.role, pronunciationProposals)
+      return { value, run: record({ ...ran, note: L(lang, '结果是写在回答里的，没有通过交回工具。', 'The result came in the reply, not through the hand-in tool.') }), ...looked() }
     } catch {
       // not a result: the plain call below
     }
@@ -717,7 +728,7 @@ export async function delegate(core: NovelCore, runtime: ProjectRuntime, task: T
       ? `${crewRules(work.role, lang, manifest)}${jotted}`
       : `${crewRules(work.role, lang, manifest)}${jotted}\n${L(lang, '- 这件活没有专门的交回工具：做完之后，把结果写成你的最后一段回答——结论在前，依据在后，用到的出处列在最后。', '- This task has no tool to hand in with: when you are done, write the result as your last reply — conclusions first, what they rest on after, sources at the end.')}`}${references.brief}`,
     prompt: work.task,
-    tools: [...bookTools(runtime, task.signal, work.line), ...references.tools, ...(work.tools ?? [])],
+    tools: [...bookTools(runtime, task.signal, work.line), ...references.tools, ...pronunciationRoleTools(runtime, task, work.role), ...(work.tools ?? [])],
     ...(skills.length > 0 ? { skills } : {}),
     inherit: plan.inherit,
     route,

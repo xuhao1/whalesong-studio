@@ -213,7 +213,7 @@ async function promote() {
 async function stagePackage() {
   await mkdir(stageDir, { recursive: true })
   await writeFile(join(stageDir, 'package.json'), await readFile(resolve(root, 'package.json')))
-  for (const name of ['cordis.patch.yml', 'locale', 'skills', 'crew', 'icon.png', 'recommended.json']) {
+  for (const name of ['cordis.patch.yml', 'locale', 'skills', 'crew', 'icon.png', 'recommended.json', 'python']) {
     const link = join(stageDir, name)
     const target = resolve(root, name)
     const current = await readlink(link).catch(() => undefined)
