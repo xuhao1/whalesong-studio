@@ -460,6 +460,7 @@ export async function buildAudioScript(core: NovelCore, runtime: ProjectRuntime,
   }
   const firstBed = cues.find(cue => (cue.kind ?? 'bed') === 'bed')
   if (firstBed === undefined || firstBed.at !== 'l0') cues.unshift({ id: `c${cues.length}`, at: 'l0', kind: 'bed', ambience: firstBed?.ambience ?? 'none', intensity: 0.4 })
+  const draftedIds = lines.map(line => line.id)
   if (existing !== undefined) {
     // Structured keys avoid delimiter collisions. Consume each historical take
     // once, including authored delivery on lines that have not been recorded.
@@ -469,12 +470,23 @@ export async function buildAudioScript(core: NovelCore, runtime: ProjectRuntime,
       const key = exactSourceKey(previous)
       byText.set(key, [...(byText.get(key) ?? []), previous])
     }
+    const reserved = new Set(existing.lines.map(line => line.id))
+    const unmatched = []
     for (const line of lines) {
       const previous = byText.get(exactSourceKey(line))?.shift()
-      if (!previous) continue
+      if (!previous) { unmatched.push(line); continue }
+      line.id = previous.id
       for (const key of ['audio', 'duration', 'renderKey', 'takes', 'check', 'heard', 'error', 'delivery', 'speechRecipeKey', 'selectedTakeId', 'rawAudio', 'rawRenderKey', 'pitch'] as const) {
         if (previous[key] !== undefined) Object.assign(line, { [key]: previous[key] })
       }
+    }
+    // Allocate after reserving every historical identity, including later matches.
+    // Never rebind the paid operation journal to a position-based replacement ID.
+    let nextId = 0
+    for (const line of unmatched) {
+      while (reserved.has(`l${nextId}`)) nextId++
+      line.id = `l${nextId++}`
+      reserved.add(line.id)
     }
     // So are the sounds already generated for cues that say the same thing.
     const made = new Map(existing.cues.filter(cue => cue.audio !== undefined).map(cue => [cueKey(cue), cue]))
@@ -486,6 +498,8 @@ export async function buildAudioScript(core: NovelCore, runtime: ProjectRuntime,
       if (previous.renderKey !== undefined) cue.renderKey = previous.renderKey
     }
   }
+  const currentIds = new Map(draftedIds.map((id, at) => [id, lines[at]!.id]))
+  for (const cue of cues) cue.at = currentIds.get(cue.at) ?? cue.at
   // A passage the director could not deliver is cut by rule, which knows no speakers: say so, the script must not look finished when it is not.
   const failed = results.filter(block => block.reason !== undefined)
   const script: AudioScript = {
@@ -516,16 +530,20 @@ export async function reshapeAudioScript(runtime: ProjectRuntime, chapterRef: st
   const index = new Map(script.lines.map((line, at) => [line.id, at]))
   const tidy = tidyLines(script.lines.map(({ id: _id, skip: _skip, ...line }) => line))
   let kept = 0
+  // Reserve even retired IDs: an unchanged paid take keeps its journal scope.
+  const reserved = new Set(script.lines.map(line => line.id))
+  let nextId = 0
+  const allocate = (): string => { while (reserved.has(`l${nextId}`)) nextId++; const id = `l${nextId++}`; reserved.add(id); return id }
   const lines: AudioLine[] = tidy.lines.map((line, at) => {
     // A line that went through untouched is the same recording; anything joined is new text.
     const sources = script.lines.filter((_source, from) => tidy.map[from] === at)
     const same = sources.length === 1 && sources[0]!.text === line.text
     if (same && line.audio !== undefined) kept += 1
-    if (same) return { ...line, id: `l${at}` }
+    if (same) return { ...line, id: sources[0]!.id }
     const { audio: _audio, duration: _duration, renderKey: _renderKey, takes: _takes, check: _check, heard: _heard, error: _error, rawAudio: _rawAudio, rawRenderKey: _rawRenderKey, selectedTakeId: _selectedTakeId, speechRecipeKey: _speechRecipeKey, pitch: _pitch, ...rest } = line
-    return { ...rest, id: `l${at}` }
+    return { ...rest, id: allocate() }
   })
-  const cues = script.cues.map((cue, at) => ({ ...cue, id: cue.id ?? `c${at}`, at: `l${tidy.map[index.get(cue.at) ?? 0] ?? 0}` }))
+  const cues = script.cues.map((cue, at) => ({ ...cue, id: cue.id ?? `c${at}`, at: lines[tidy.map[index.get(cue.at) ?? 0] ?? 0]!.id }))
   const next: AudioScript = { ...script, shape: SCRIPT_SHAPE, updatedAt: new Date().toISOString(), lines, cues }
   await project.saveAudioScript(next)
   return { script: next, before: script.lines.length, after: lines.length, kept }

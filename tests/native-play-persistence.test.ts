@@ -9,7 +9,7 @@ import type { PlaySession, TtsSettings } from '../src/shared/types'
 import { SpeechJournal } from '../src/core/speech/journal.mjs'
 import { SpeechOperations } from '../src/core/speech/operations.mjs'
 import { sha256 } from '../src/core/pitch/audible.mjs'
-import { encodeWav } from '../src/core/media/wav'
+import { encodeWav, parseWav } from '../src/core/media/wav'
 import { previewPlaySpeech, voicePlayLine, audiblePlaySession } from '../src/core/pipelines/play'
 
 async function fixture(work: (f: Awaited<ReturnType<typeof makeFixture>>) => Promise<void>): Promise<void> {
@@ -40,6 +40,57 @@ async function makeFixture() {
   const confirmed = async (id: string, line = 0) => { const preview = await previewPlaySpeech(core, runtime, params(line)); return { ...params(line), intentId: id, expectedRevision: preview.revision, expectedRecipeKey: preview.recipe.recipeKey } }
   return { folder, project, session, settings, journal, core, runtime, params, confirmed, bytes, counts: () => ({ auths, sends }), onSend: (fn: () => Promise<void>) => { hook = fn } }
 }
+
+test.skipIf(!process.env.WHALESONG_PITCH_PYTHON)('legacy cached dialogue replays with historical proof after reload and pitch edits without another send', async () => {
+  await fixture(async f => {
+    f.settings.provider = 'openai'
+    const card = await f.project.saveCharacter({ name: 'Synthetic speaker', role: 'supporting', voiceProfile: { provider: 'openai', voice: 'alloy', pitchSemitones: 0 } })
+    const session = (await f.project.playSession(f.session.id))!
+    session.turns[0]!.lines[0]!.character = card.id
+    await f.project.savePlaySession(session)
+    let sends = 0
+    Object.assign(f.core, { ttsProvider: async () => ({ kind: 'openai', synthesize: async () => { sends++; return parseWav(f.bytes) } }), speechListener: async () => undefined })
+    const first = await voicePlayLine(f.core, f.runtime, f.params(), { origin: 'user' })
+    const initialSends = sends
+    expect(initialSends).toBeGreaterThan(0)
+    const rawBytes = await f.project.readFile(first.path)
+    await f.project.saveCharacter({ ...card, voiceProfile: { ...card.voiceProfile, pitchSemitones: -1 } })
+    const reopened = (await Project.open(f.project.root))!
+    try {
+      const runtime = { project: reopened } as ProjectRuntime
+      const replay = await voicePlayLine(f.core, runtime, f.params(), { origin: 'user' })
+      expect(replay.path).not.toBe(first.path)
+      expect(await reopened.readFile(first.path)).toEqual(rawBytes)
+      expect((await voicePlayLine(f.core, runtime, f.params(), { origin: 'user' })).path).toBe(replay.path)
+      await reopened.saveCharacter({ ...card, voiceProfile: { ...card.voiceProfile, pitchSemitones: 0 } })
+      expect((await voicePlayLine(f.core, runtime, f.params(), { origin: 'user' })).path).toBe(first.path)
+      await reopened.saveCharacter({ ...card, voiceProfile: { ...card.voiceProfile, pitchSemitones: -1 } })
+      const canonical = (await reopened.playSession(f.session.id))!
+      const cached = canonical.turns[0]!.lines[0]!
+      expect(cached.legacySpeechProof?.rawSha256).toBe(sha256(rawBytes))
+      for (const change of [
+        { text: 'Edited synthetic text.' }, { character: 'another-owner' },
+        { speaker: 'Another speaker' }, { emotion: 'Angry' }, { action: 'Whisper' },
+        { audio: 'assets/audio/another.wav' }, { legacySpeechProof: undefined },
+      ]) {
+        const edited = structuredClone(canonical)
+        Object.assign(edited.turns[0]!.lines[0]!, change)
+        await reopened.savePlaySession(edited)
+        await expect(voicePlayLine(f.core, runtime, f.params(), { origin: 'user' })).rejects.toThrow(/provenance/)
+      }
+      await reopened.savePlaySession(canonical)
+      await reopened.saveCharacter({ ...card, voiceProfile: { ...card.voiceProfile, voice: 'echo', pitchSemitones: -1 } })
+      await expect(voicePlayLine(f.core, runtime, f.params(), { origin: 'user' })).rejects.toThrow(/provenance/)
+      await reopened.saveCharacter({ ...card, voiceProfile: { ...card.voiceProfile, pitchSemitones: -1 } })
+      f.settings.model = 'changed-model'
+      await expect(voicePlayLine(f.core, runtime, f.params(), { origin: 'user' })).rejects.toThrow(/provenance/)
+      delete f.settings.model
+      await reopened.writeAsset(first.path.slice('assets/'.length), Buffer.from('Corrupt synthetic bytes'))
+      await expect(voicePlayLine(f.core, runtime, f.params(), { origin: 'user' })).rejects.toThrow(/provenance/)
+      expect(sends).toBe(initialSends)
+    } finally { reopened.dispose() }
+  })
+})
 
 test('actual native dialogue and narration persist raw scoped proof and replay after reload without another intent/auth/send', async () => {
   await fixture(async f => {

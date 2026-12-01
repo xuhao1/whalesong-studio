@@ -9,9 +9,10 @@ import { EventEmitter } from 'node:events';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, basename, dirname } from 'node:path';
+import { createTestBed } from './support/harness';
 import { Project } from '../src/core/project';
 import vm from 'node:vm';
-import { voiceFor, audibleScript, exportChapterAudio, playable } from '../src/core/pipelines/audio';
+import { voiceFor, audibleScript, exportChapterAudio, playable, reshapeAudioScript, buildAudioScript } from '../src/core/pipelines/audio';
 import { videoMaterials } from '../src/core/pipelines/video';
 import { SpeechJournal } from '../src/core/speech/journal.mjs';
 import { SpeechOperations } from '../src/core/speech/operations.mjs';
@@ -67,6 +68,65 @@ async function fixture(t) {
   });
   return { core, runtime, project, character, calls, journal, settings, preview, params, advance: () => { now += 7500; } };
 }
+
+test('narration merge retains unchanged native dialogue scope for strict projection and export', async t => {
+  const f = await fixture(t);
+  f.core.nativeSpeech.cutoverRequested = true;
+  const original = await f.project.audioScript('ch001');
+  await f.project.saveAudioScript({ ...original, lines: [
+    { id: 'l0', kind: 'narration', text: 'The synthetic river moved.' },
+    { id: 'l1', kind: 'narration', text: 'The synthetic boat followed.' },
+    { ...original.lines[0], id: 'l2' },
+  ], cues: [{ id: 'cue', at: 'l2', kind: 'bed', ambience: 'none' }] });
+  const preview = await previewLineSpeech(f.core, f.runtime, { chapter: 'ch001', line: 'l2' });
+  const result = await generateLineSpeech(f.core, f.runtime, { ...f.params(preview, 'merge-baseline'), line: 'l2' });
+  const operationBefore = f.journal.getOperation(result.operation.operationId);
+  const merged = await reshapeAudioScript(f.runtime, 'ch001');
+  assert.equal(merged.script.lines[1].id, 'l2');
+  assert.equal(merged.script.cues[0].at, 'l2');
+  assert.equal(new Set(merged.script.lines.map(line => line.id)).size, merged.script.lines.length);
+  // Unrecorded narration is deliberately silent; the selected dialogue is the export.
+  merged.script.lines[0].voiced = false;
+  await f.project.saveAudioScript(merged.script);
+  const view = await audibleScript(f.core, f.runtime, merged.script, undefined, { viewOnly: false });
+  assert.equal(view.lines[1].audio, merged.script.lines[1].audio);
+  assert.equal((await exportChapterAudio(f.runtime, 'ch001', f.settings, f.core)).missing, 0);
+  assert.deepEqual(f.journal.getOperation(result.operation.operationId), operationBefore);
+  assert.equal(f.calls.length, 1);
+});
+
+test('rebuild insertion and reorder retain selected native IDs and allocate unique fresh IDs with correctly placed cues', async t => {
+  const f = await fixture(t);
+  f.core.nativeSpeech.cutoverRequested = true;
+  const bed = await createTestBed({ language: 'en' });
+  t.after(() => bed.cleanup());
+  const generated = await generateLineSpeech(f.core, f.runtime, f.params(await f.preview(), 'rebuild-baseline'));
+  const selected = (await f.project.audioScript('ch001')).lines[0];
+  const other = { id: 'l0', kind: 'dialogue', speaker: f.character.id, speakerName: 'Alpha', text: 'Another synthetic line.' };
+  await f.project.saveAudioScript({ ...(await f.project.audioScript('ch001')), lines: [other, selected] });
+  const operationBefore = f.journal.getOperation(generated.operation.operationId);
+  for (const draft of [
+    [{ kind: 'narration', text: 'A new synthetic introduction.' }, other, selected],
+    [selected, other, { kind: 'narration', text: 'A new synthetic ending.' }],
+  ]) {
+    await f.project.saveChapterText('ch001', draft.map(line => line.text).join(' '));
+    bed.llm.responder = () => JSON.stringify({ lines: draft.map(line => ({ kind: line.kind, text: line.text, ...(line.speakerName ? { speaker: line.speakerName } : {}) })), cues: [{ at: draft.indexOf(selected), kind: 'bed', ambience: 'none' }] });
+    const rebuilt = await buildAudioScript(bed.core, { ...bed.runtime, project: f.project }, { chapter: 'ch001', force: true }, { origin: 'user' });
+    assert.equal(rebuilt.degraded, undefined);
+    const kept = rebuilt.lines.find(line => line.text === selected.text);
+    assert.equal(kept.id, selected.id);
+    assert.equal(new Set(rebuilt.lines.map(line => line.id)).size, rebuilt.lines.length);
+    assert.equal(rebuilt.lines.find(line => line.text === other.text).id, other.id);
+    assert.equal(rebuilt.cues.find(cue => cue.at === kept.id)?.ambience, 'none');
+    for (const line of rebuilt.lines) if (line.id !== kept.id) line.voiced = false;
+    await f.project.saveAudioScript(rebuilt);
+    const view = await audibleScript(f.core, f.runtime, rebuilt, undefined, { viewOnly: false });
+    assert.equal(view.lines.find(line => line.id === kept.id).audio, selected.audio);
+    assert.equal((await exportChapterAudio(f.runtime, 'ch001', f.settings, f.core)).missing, 0);
+  }
+  assert.deepEqual(f.journal.getOperation(generated.operation.operationId), operationBefore);
+  assert.equal(f.calls.length, 1);
+});
 
 test('real Project first generation publishes raw take, auto-selects once, and fresh take preserves selection', async t => {
   const f = await fixture(t);

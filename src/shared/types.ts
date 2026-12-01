@@ -2578,6 +2578,8 @@ export interface PlaySpeechRecording {
   speechRecipeKey?: string
   selectedTakeId?: string
   speechProof?: { operationId: string; rawSha256: string; revision: string }
+  /** Captured only when this legacy recording was actually synthesized, never inferred on replay. */
+  legacySpeechProof?: { binding: string; recipeKey: string; rawSha256: string; asset: string }
 }
 
 export interface PlayLine extends PlaySpeechRecording {

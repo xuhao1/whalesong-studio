@@ -25,6 +25,7 @@ import { KeyedMutex } from '../util/async'
 import type { SpeechRecipe } from '../speech/recipe.mjs'
 import { resolveSpeechRecipe, canonical } from '../speech/recipe.mjs'
 import { synthesizeInteractive } from '../speech/interactive.mjs'
+import { withoutPitch } from '../pitch/projection.mjs'
 import { nativeCastChoice } from '../speech/casting.mjs'
 import { scheduleDigest } from './digest'
 import { artDirectionOf, illustrate, renderImage } from './illustrate'
@@ -322,6 +323,39 @@ export async function audiblePlaySession(core: NovelCore, runtime: ProjectRuntim
   return { ...session, turns }
 }
 
+// Ignore local render controls, but bind the historical source/owner, provider,
+// voice/direction/sample choice and synthesis configuration to its original scope.
+async function legacyPlayBinding(core: NovelCore, runtime: ProjectRuntime, params: PlaySpeechParams, expectedProfile?: string): Promise<string> {
+  const session = await requireSession(runtime.project, params.session)
+  const turn = session.turns.find(turn => turn.id === params.turn)
+  const line = params.line < 0 ? undefined : turn?.lines[params.line]
+  if (!turn || (params.line >= 0 && !line)) throw new Error('speech: interactive source disappeared')
+  const settings = (await core.settingsOf(runtime)).tts
+  const characters = await runtime.project.characters()
+  const source = line ? { kind: 'dialogue' as const, speaker: line.character, speakerName: line.speaker, text: line.text, direction: [line.emotion, line.action].filter(Boolean).join('，') || undefined } : { kind: 'narration' as const, text: turn.narration ?? '' }
+  const cast = await openCast(runtime.project, settings)
+  const choice = voiceFor(source, characters, settings, cast.taken, cast.extras)
+  if (expectedProfile !== undefined && JSON.stringify(withoutPitch({ settings, characters, choice, source: line ? [line.speaker, line.character, line.text, line.emotion, line.action] : turn.narration })) !== expectedProfile) throw new Error('speech: legacy interactive voice changed before recording')
+  const sampleHash = choice.sample ? sha256(await readAuthorizedAudio(runtime.project, choice.sample, { baseline: true })) : null
+  return hashText(JSON.stringify(withoutPitch({ scope: [params.session, params.turn, params.line], source, settings, characters, choice, sampleHash, language: (await runtime.project.manifest()).language })))
+}
+
+async function projectLegacyPlayRecording(core: NovelCore, runtime: ProjectRuntime, params: PlaySpeechParams, line: PlayLine, signal?: AbortSignal): Promise<string> {
+  const proof = line.legacySpeechProof
+  // Older cached audio remains playable at zero, but cannot acquire provenance
+  // from today's settings merely because its voice happens to match.
+  const recheck = async (): Promise<boolean> => {
+    const current = (await requireSession(runtime.project, params.session)).turns.find(turn => turn.id === params.turn)?.lines[params.line]
+    return !!proof && current?.audio === proof.asset && line.audio === proof.asset && JSON.stringify(current.legacySpeechProof) === JSON.stringify(proof)
+      && await legacyPlayBinding(core, runtime, params) === proof.binding
+      && sha256(await readAuthorizedAudio(runtime.project, proof.asset, { baseline: true })) === proof.rawSha256
+  }
+  if (proof && !await recheck()) throw new Error('speech: legacy interactive recording provenance is unproven')
+  const projected = await audiblePerformance(core, runtime, { id: `${params.turn}:${params.line}`, kind: 'dialogue', speaker: line.character, speakerName: line.speaker, text: line.text, audio: line.audio, rawAudio: line.audio, renderKey: proof?.recipeKey }, { signal, legacyRecipeKey: proof?.recipeKey, recheck })
+  if (proof && !await recheck()) throw new Error('speech: legacy interactive recording changed during projection')
+  return projected.audio ?? line.audio!
+}
+
 /** Voice one line of a turn on demand; rendered audio is cached on the turn. */
 export async function voicePlayLine(core: NovelCore, runtime: ProjectRuntime, params: PlaySpeechParams & { intentId?: string; expectedRevision?: string; expectedRecipeKey?: string }, task: TaskContext): Promise<PlaySpeechResult> {
   const { project } = runtime
@@ -372,8 +406,7 @@ export async function voicePlayLine(core: NovelCore, runtime: ProjectRuntime, pa
     return { path: await projectPlayRecording(core, runtime, params, recording, task.signal), selected: true, candidate: false, operationId: result.operation.operationId, takeId: result.operation.takeId }
   }
   if (line?.audio !== undefined) {
-    const projected = await audiblePerformance(core, runtime, { id: `${turn.id}:${params.line}`, kind: 'dialogue', speaker: line.character, speakerName: line.speaker, text: line.text, audio: line.audio }, { signal: task.signal })
-    return { path: projected.audio ?? line.audio }
+    return { path: await projectLegacyPlayRecording(core, runtime, params, line, task.signal) }
   }
   const provider = await requireSpeech(core, runtime)
   const manifest = await project.manifest()
@@ -392,12 +425,16 @@ export async function voicePlayLine(core: NovelCore, runtime: ProjectRuntime, pa
   )
   const key = hashText([settings.provider, choice.voice ?? '', choice.direction ?? '', text].join('|')).slice(0, 10)
   const relative = `audio/play/${session.id}/${key}.wav`
+  const binding = await legacyPlayBinding(core, runtime, params, JSON.stringify(withoutPitch({ settings, characters, choice, source: line ? [line.speaker, line.character, line.text, line.emotion, line.action] : turn.narration })))
+  let legacySpeechProof: PlaySpeechRecording['legacySpeechProof']
   if (!(await project.has(`assets/${relative}`))) {
     const ears = await earsFor(core, runtime)
     const reference = voiceBank(core, runtime, provider, settings, manifest.language, task.signal, undefined, ears)
     // A turn is waited for: one retake at most.
     const take = await speakChecked(provider, await speechRequest(choice, text, manifest.language, reference, task.signal), { ears, retakes: Math.min(1, retakesOf(settings)) })
-    await project.writeAsset(relative, encodeWav(take.audio))
+    const bytes = Buffer.from(encodeWav(take.audio))
+    await project.writeAsset(relative, bytes)
+    legacySpeechProof = { binding, recipeKey: hashText([settings.provider, choice.voice ?? '', choice.direction ?? '', text].join('|')), rawSha256: sha256(bytes), asset: `assets/${relative}` }
   }
   await cast.save().catch(() => {})
   const path = `assets/${relative}`
@@ -406,17 +443,19 @@ export async function voicePlayLine(core: NovelCore, runtime: ProjectRuntime, pa
     const source = (entry: PlayLine): string => JSON.stringify([entry.speaker, entry.character, entry.text, entry.emotion, entry.action])
     await project.savePlaySession({
       ...fresh,
-      turns: fresh.turns.map(candidate => candidate.id !== turn.id ? candidate : { ...candidate, lines: candidate.lines.map((entry, index) => index === params.line && !entry.audio && source(entry) === source(line) ? { ...entry, audio: path } : entry) }),
+      turns: fresh.turns.map(candidate => candidate.id !== turn.id ? candidate : { ...candidate, lines: candidate.lines.map((entry, index) => index === params.line && !entry.audio && source(entry) === source(line) ? { ...entry, audio: path, ...(legacySpeechProof ? { legacySpeechProof } : {}) } : entry) }),
     })
   })
+  if (line !== undefined) {
+    const saved = (await requireSession(project, session.id)).turns.find(candidate => candidate.id === turn.id)?.lines[params.line]
+    if (!saved || saved.audio !== path) throw new Error('speech: interactive source or selection changed')
+    return { path: await projectLegacyPlayRecording(core, runtime, params, saved, task.signal) }
+  }
   const legacyRecipeKey = hashText([settings.provider, choice.voice ?? '', choice.direction ?? '', text].join('|'))
-  const projected = await audiblePerformance(core, runtime, { id: `${turn.id}:${params.line}`, kind: line ? 'dialogue' : 'narration', ...(line?.character ? { speaker: line.character } : {}), ...(line?.speaker ? { speakerName: line.speaker } : {}), text, audio: path, rawAudio: path, renderKey: legacyRecipeKey }, { signal: task.signal, legacyRecipeKey, recheck: async () => {
+  const projected = await audiblePerformance(core, runtime, { id: `${turn.id}:${params.line}`, kind: 'narration', text, audio: path, rawAudio: path, renderKey: legacyRecipeKey }, { signal: task.signal, legacyRecipeKey, recheck: async () => {
     if (JSON.stringify({ settings: (await core.settingsOf(runtime)).tts, characters: await project.characters() }) !== profileBinding) return false
     const current = (await requireSession(project, session.id)).turns.find(candidate => candidate.id === turn.id)
-    const currentLine = params.line < 0 ? undefined : current?.lines[params.line]
-    const { audio: _audio, ...source } = currentLine ?? {}
-    const { audio: _previousAudio, ...previous } = line ?? {}
-    return !!current && JSON.stringify({ line: currentLine ? source : null, narration: current.narration ?? null }) === JSON.stringify({ line: line ? previous : null, narration: turn.narration ?? null })
+    return !!current && current.narration === turn.narration
   } })
   return { path: projected.audio ?? path }
 }

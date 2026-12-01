@@ -186,7 +186,7 @@ test('actual reshape retains native delivery and selection metadata for unchange
   const result = await reshapeAudioScript(f.runtime, 'ch001');
   assert.equal(result.before, 1); assert.equal(result.after, 1); assert.equal(result.kept, 1);
   const line = (await f.project.audioScript('ch001')).lines[0];
-  assert.equal(line.id, 'l0'); assert.equal(line.text, f.line.text);
+  assert.equal(line.id, f.line.id); assert.equal(line.text, f.line.text);
   assertHistory(line, f.line); assert.deepEqual(line.delivery, delivery);
   assert.deepEqual(await f.project.readFile(line.audio), f.bytes);
   assert.deepEqual(f.counts(), { generates: 0, providers: 0 });
