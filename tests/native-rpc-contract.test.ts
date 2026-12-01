@@ -22,6 +22,7 @@ test('actual Host interactive preview matches the shared client contract before 
     const core = { runtime: async (root: string) => { expect(root).toBe(project.root); return runtime }, settingsOf: async () => ({ tts: settings }), ensureNativeSpeech: async () => native } as unknown as NovelCore
     const handlers = createHandlers({ core } as NovelService)
     const value = await handlers['play.previewSpeech']({ root: project.root, id: 'synthetic', turn: 'turn', line: 0 }, new AbortController().signal)
+    if (!value.recipe) throw Error('Expected a ready synthetic Host preview')
     expect(value.recipe.synthesisText).toBe('A synthetic line.')
     expect(value.revision).toMatch(/^[a-f0-9]{64}$/)
     expect(value.recipe.recipeKey).toMatch(/^[a-f0-9]{64}$/)

@@ -37,7 +37,7 @@ async function makeFixture() {
   const core = { ensureNativeSpeech: async () => native, settingsOf: async () => ({ tts: settings }) } as unknown as NovelCore
   const runtime = { project } as ProjectRuntime
   const params = (line = 0) => ({ session: session.id, turn: 'turn1', line })
-  const confirmed = async (id: string, line = 0) => { const preview = await previewPlaySpeech(core, runtime, params(line)); return { ...params(line), intentId: id, expectedRevision: preview.revision, expectedRecipeKey: preview.recipe.recipeKey } }
+  const confirmed = async (id: string, line = 0) => { const preview = await previewPlaySpeech(core, runtime, params(line)); if (!preview.recipe) throw Error('Expected a ready synthetic preview'); return { ...params(line), intentId: id, expectedRevision: preview.revision, expectedRecipeKey: preview.recipe.recipeKey } }
   return { folder, project, session, settings, journal, core, runtime, params, confirmed, bytes, counts: () => ({ auths, sends }), onSend: (fn: () => Promise<void>) => { hook = fn } }
 }
 

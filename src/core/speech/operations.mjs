@@ -2,7 +2,7 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { open, mkdir, realpath, lstat, link, unlink } from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { recipeIdentity } from './recipe.mjs';
+import { recipeIdentity, canonical } from './recipe.mjs';
 import { lookupLegacy } from './migration.mjs';
 import { resolve, join, dirname } from 'node:path';
 import { validateWav } from './cloud.mjs';
@@ -90,6 +90,9 @@ export class SpeechOperations {
   }
   async generate(intent, recipe, { signal, revalidate = this.revalidate } = {}) {
     if (!['reuse-or-generate', 'new-take'].includes(intent.mode) || intent.expectedRecipeKey !== recipe.recipeKey || recipeIdentity(recipe) !== recipe.recipeKey) throw new Error('speech: invalid or stale generation intent');
+    // Intent retries keep their original immutable audit snapshot when emitted semantics agree.
+    const previous = this.journal.getByIntent?.(intent.intentId);
+    if (previous && previous.recipeKey === recipe.recipeKey && canonical(previous.intent) === canonical(intent)) recipe = previous.recipe;
     let operation = this.journal.prepare(intent, recipe);
     if (operation.state === 'response_validated') {
       await this.verify(operation);

@@ -4,6 +4,7 @@ import { resolveSpeechRecipe, canonical, validateUnicode, validateLineDelivery }
 import { identityHash, sha256, readAuthorizedAudio, writeAuthorizedAudio } from '../pitch/audible.mjs';
 import { saveAuditionProof, withoutPitch, auditionSampleHash } from '../pitch/proof.mjs';
 import { nativeCastChoice } from './casting.mjs';
+import { resolvePronunciationRecipe, requireReadyPronunciation } from '../pronunciation/speech.mjs';
 
 const defined = object => Object.fromEntries(Object.entries(object).filter(([, value]) => value !== undefined && value !== null));
 const invalid = () => { throw new TypeError('speech: invalid native audition'); };
@@ -36,7 +37,7 @@ async function context(core, runtime, params) {
   };
   const resolved = (await nativeCastChoice(project,settings,{lines:[line]},line)).choice;
   const owner = card ? { kind: 'character', characterId: card.id } : params.voice === undefined ? { kind: 'narrator' } : undefined;
-  const recipe = resolveSpeechRecipe({
+  const baseRecipe = resolveSpeechRecipe({
     projectId: project.root,
     cloudProject: native?.cloudProject ?? 'unconfigured-project',
     model: settings.nativeCloud?.model,
@@ -46,30 +47,38 @@ async function context(core, runtime, params) {
     ...(card ? { profile: card.voiceProfile ?? {} } : params.voice === undefined ? { narrator: defined({ instructions: settings.narratorInstructions, delivery: settings.narratorDelivery }) } : { profile: {} }),
     lineDelivery: params.delivery ?? (params.direction !== undefined ? { mode: 'append', value: { text: params.direction } } : { mode: 'inherit' }),
   });
-  const choice = { ...resolved, voice: recipe.voice };
-  if (recipe.effectiveStyle) choice.direction = recipe.effectiveStyle;
+  // Voice ownership identifies the performer, never the person/thing mentioned.
+  const {recipe,pronunciation} = await resolvePronunciationRecipe(project,baseRecipe,{
+    source:{type:'audition',id:identityHash({text:params.text,owner:owner??null})},
+    context:card ? {speaker:{type:'character',id:card.id}} : owner?.kind==='narrator' ? {speaker:{type:'narrator',id:'narrator'}} : {},
+  });
+  const choice = { ...resolved, voice: baseRecipe.voice };
+  if (recipe?.effectiveStyle) choice.direction = recipe.effectiveStyle;
   else delete choice.direction;
   if (params.voice !== undefined) delete choice.sample;
   const sourceProfileHash = identityHash(withoutPitch({ settings, card }));
   const sourceSampleSha256 = await auditionSampleHash(project, choice.sample);
-  const revision = identityHash({ recipeKey: recipe.recipeKey, sourceProfileHash, sourceSampleSha256, owner: owner ?? null });
+  const revision = identityHash({ ...(recipe ? {recipeKey:recipe.recipeKey} : {blocked:pronunciation.blockers}), sourceProfileHash, sourceSampleSha256, owner: owner ?? null });
   const language = (await project.manifest()).language;
-  return { recipe, revision, owner, choice, sourceProfileHash, sourceSampleSha256, language, line, settings };
+  return { recipe, pronunciation, revision, owner, choice, sourceProfileHash, sourceSampleSha256, language, line, settings, voice:baseRecipe.voice, model:baseRecipe.model };
 }
 export async function previewAudition(core, runtime, params) {
   inputs(params, false);
+  params = structuredClone(params);
   const current = await context(core, runtime, params);
   const native = await core.ensureNativeSpeech(runtime);
-  const preview = native?.operations?.preview(current.recipe) ?? { recipe: current.recipe, reusable: false, providerCalls: 0 };
-  return { ...preview, revision: current.revision, nativeEnabled: !!native?.operations, freshTakesAvailable: !!native?.operations };
+  const preview = current.recipe ? native?.operations?.preview(current.recipe) ?? { recipe: current.recipe, reusable: false, providerCalls: 0 } : {reusable:false,providerCalls:0};
+  return { ...preview, status:current.pronunciation.status, pronunciation:current.pronunciation, voice:current.voice, model:current.model, sourceText:params.text, revision: current.revision, nativeEnabled: !!native?.operations, freshTakesAvailable: !!native?.operations&&!!current.recipe };
 }
 
 export async function nativeAudition(core, runtime, params, task = {}) {
   if (runtime.project.sealed) throw new Error('speech: native generation for sealed books is not supported; the speech journal is not encrypted with the book');
   inputs(params, true);
+  params = structuredClone(params);
   const native = await core.ensureNativeSpeech(runtime);
   if (!native?.operations || !native.journal) throw new Error('speech: enable native Cloud before auditioning');
   const current = await context(core, runtime, params);
+  requireReadyPronunciation(current.pronunciation);
   const mode = params.mode ?? 'reuse-or-generate';
   const previous = native.journal.getByIntent(params.intentId);
   const expectedRevision = params.expectedRevision ?? previous?.intent.expectedRevision ?? current.revision;
@@ -99,7 +108,7 @@ export async function nativeAudition(core, runtime, params, task = {}) {
       signal: task.signal,
       revalidate: async () => {
         const fresh = await context(core, runtime, params);
-        return fresh.revision === current.revision && fresh.recipe.recipeKey === current.recipe.recipeKey;
+        return fresh.pronunciation.status === 'ready' && fresh.revision === current.revision && fresh.recipe?.recipeKey === current.recipe.recipeKey;
       },
     });
   }
@@ -115,10 +124,16 @@ export async function nativeAudition(core, runtime, params, task = {}) {
   if (existing) {
     if (sha256(existing) !== operation.artifact.rawSha256) throw new Error('speech: immutable audition asset collision');
   } else await writeAuthorizedAudio(runtime.project, path, bytes);
+  // Recheck after the paid result and immediately before any proof/attachment.
+  // Changed semantics retain immutable old-request bytes, never a fresh proof.
+  try {
+    const fresh = await context(core,runtime,params);
+    if(fresh.pronunciation.status!=='ready'||fresh.revision!==current.revision||fresh.recipe?.recipeKey!==current.recipe.recipeKey)superseded=true;
+  } catch { superseded=true; }
   let proven = false;
-  // Structured line delivery is not represented in legacy pitch proof identity;
-  // retain the raw audition but do not falsely certify a different performance.
-  if (!superseded && params.delivery === undefined) {
+  // The legacy proof has no dictionary projection identity. Conservatively keep
+  // matched auditions proof-ineligible; no-match legacy proof behavior survives.
+  if (!superseded && params.delivery === undefined && !current.pronunciation.directives.length) {
     try {
       proven = await saveAuditionProof(core, runtime, {
         owner: current.owner, direction: params.direction, text: params.text,

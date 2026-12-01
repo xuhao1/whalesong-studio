@@ -5,6 +5,8 @@ import { Button, useProject, useStudio, useT } from '../ui'
 import { SpeechFence, SpeechIntent } from './policy'
 import { speechAudio } from './audio'
 import { interactiveBinding, interactiveSelected } from './interactive-policy'
+import { PronunciationNotice } from '../pronunciation/Notice'
+import { requireReadyPreview, verifiedPreview } from '../pronunciation/policy'
 
 export function NativeInteractiveRecording({ session, turn, line, onChanged }: { session: string; turn: string; line: number; onChanged: () => Promise<void> }) {
   const { controller } = useStudio()
@@ -27,6 +29,7 @@ export function NativeInteractiveRecording({ session, turn, line, onChanged }: {
         const value = await controller.api.call('play.previewSpeech', params)
         if (current()) setPreview(value)
       } else {
+        requireReadyPreview(preview)
         const binding = interactiveBinding(preview)
         if (!binding) throw Error('Native preview is unavailable or unverified. No speech intent was submitted.')
         const intentId = intent.current.get(JSON.stringify([params, binding]), () => crypto.randomUUID())
@@ -44,10 +47,11 @@ export function NativeInteractiveRecording({ session, turn, line, onChanged }: {
   return <section className="nv-note">
     <Button disabled={busy} onClick={() => work(false)}>{t('预览当前录音请求 · 免费', 'Preview this recording · free')}</Button>
     {preview ? <>
-      <pre>{preview.recipe.synthesisText}</pre>
-      <pre>{preview.recipe.effectiveStyle}</pre>
-      <p>{preview.recipe.voice} · {preview.recipe.model}</p>
-      <Button disabled={busy || !interactiveBinding(preview)} onClick={() => work(true)}>{t('生成此预览 · 配额/结算', 'Generate this preview · quota/billing')}</Button>
+      <pre>{preview.recipe?.synthesisText}</pre>
+      <pre>{preview.recipe?.effectiveStyle}</pre>
+      <p>{preview.recipe?.voice} · {preview.recipe?.model}</p>
+      <PronunciationNotice value={preview} />
+      <Button disabled={busy || !interactiveBinding(preview) || !verifiedPreview(preview) || preview.status !== 'ready'} onClick={() => work(true)}>{t('生成此预览 · 配额/结算', 'Generate this preview · quota/billing')}</Button>
     </> : null}
     {path ? <audio ref={audio} controls preload="none" src={controller.api.media(project.manifest.id, path)} onPlay={event => { speechAudio.claim(event.currentTarget) }} /> : null}
     {notice ? <p role="status">{notice}</p> : null}

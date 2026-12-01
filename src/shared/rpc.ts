@@ -11,6 +11,7 @@
  * the job through `jobs.read` and learns about everything else through the
  * long-poll `events.wait`.
  */
+import type { PronunciationReadResult, PronunciationDocument, PronunciationCommand, PronunciationScanResult, PronunciationOccurrence, PronunciationSampleParams, PronunciationSamplePreview, PronunciationImportOptions, PronunciationResolution, PronunciationProposal } from '../core/pronunciation/dto'
 import type { Album, AlbumCounts } from './album'
 import type { ImageLimits } from './images'
 import type { Life } from './life'
@@ -490,14 +491,14 @@ export interface NativeSpeechRecipe {
   synthesisText: string; effectiveStyle: string; recipeKey: string; voice: string; model: string
 }
 export interface NativeSpeechPreview {
-  recipe: NativeSpeechRecipe; revision: string; savedRevision: string; freshTakesAvailable: boolean; reusable: boolean
+  recipe?: NativeSpeechRecipe; status: 'ready' | 'blocked'; pronunciation: PronunciationResolution; sourceText?: string; voice?: string; model?: string; revision: string; savedRevision: string; freshTakesAvailable: boolean; reusable: boolean
   historicalAudio?: boolean; selectedTakeId?: string; draft?: boolean; providerCalls?: number
 }
 export interface NativeSpeechIntentParams {
   intentId: string; expectedRevision: string; expectedRecipeKey: string; mode: 'reuse-or-generate' | 'new-take'
 }
 export interface NativeSpeechPlan {
-  chapterId: string; lines: { lineId: string; expectedRevision: string; expectedRecipeKey: string; reusable: boolean; hasSelectedRecording?: boolean }[]
+  schemaVersion: 2; queueMode: 'unrecorded-only'; status: 'ready' | 'blocked'; chapterId: string; lines: { lineId: string; status: 'ready' | 'blocked'; pronunciation: PronunciationResolution; expectedRevision: string; expectedRecipeKey?: string; reusable: boolean; hasSelectedRecording?: boolean }[]
   existingRecordings: number; historicalRecordings: number; legacyRecordings?: number; uncached: number; nativeEnabled: boolean; providerCalls?: number
 }
 export interface NativeSpeechStatus {
@@ -935,6 +936,16 @@ export interface NovelRpc {
   'image.delete': { params: { root: string; id?: string; path?: string; /** Several at once, by path. */ paths?: string[] }; result: { ok: boolean; released?: string[]; /** How many pictures went, where several were named. */ removed?: number } }
 
   // ── stage: audio drama ──
+  'pronunciation.read': { params: { root: string }; result: PronunciationReadResult }
+  'pronunciation.command': { params: { root: string; command: PronunciationCommand }; result: { document: PronunciationDocument; entryId?: string; changed?: boolean } }
+  'pronunciation.propose': { params: { root: string; proposals: PronunciationProposal[] }; result: { document: PronunciationDocument; created: number; merged: number; ignored: number } }
+  'pronunciation.scan': { params: { root: string; chapterId?: string }; result: PronunciationScanResult }
+  'pronunciation.occurrences': { params: { root: string; entryId?: string; chapterId?: string; offset?: number; limit?: number }; result: { occurrences: PronunciationOccurrence[]; offset: number; limit: number; total: number; counts: Record<string, number>; sourceRevision: string; dictionaryRevision: number } }
+  'pronunciation.export': { params: { root: string }; result: { document: PronunciationDocument } }
+  'pronunciation.importPreview': { params: { root: string; document: PronunciationDocument } & PronunciationImportOptions; result: { document: PronunciationDocument; created: string[]; merged: string[]; conflicts: Record<string, unknown>[]; unresolved: Record<string, unknown>[]; expectedRevision: number; ready: boolean } }
+  'pronunciation.import': { params: { root: string; document: PronunciationDocument } & PronunciationImportOptions; result: { document: PronunciationDocument; created: string[]; merged: string[]; conflicts: Record<string, unknown>[]; unresolved: Record<string, unknown>[]; expectedRevision: number; ready: boolean } }
+  'pronunciation.previewSample': { params: PronunciationSampleParams; result: PronunciationSamplePreview }
+  'pronunciation.generateSample': { params: PronunciationSampleParams; result: JobStarted }
   'speech.status': { params: { root?: string; checkCredentials?: boolean }; result: NativeSpeechStatus }
   'audio.previewSpeech': { params: { root: string; chapter: string; line: string; draft?: { delivery?: LineDelivery; direction?: string } }; result: NativeSpeechPreview }
   'audio.saveDelivery': { params: { root: string; chapter: string; line: string; delivery: LineDelivery; expectedRevision: string }; result: NativeSpeechPreview }
@@ -944,7 +955,7 @@ export interface NovelRpc {
   'audio.takes': { params: { root: string; chapter: string; line: string }; result: { takes: { takeId: string; state: string; selected?: boolean; compatible?: boolean; asset?: string; createdAt?: number | string; deliverySnapshot?: string }[]; selectedTakeId?: string } }
   'audio.selectTake': { params: { root: string; chapter: string; line: string; takeId: string; expectedRevision: string }; result: AudioScript }
   'voice.previewSpeech': { params: { root: string; character?: string; voice?: string; text: string; direction?: string }; result: Omit<NativeSpeechPreview, 'savedRevision'> }
-  'play.previewSpeech': { params: { root: string; id: string; turn: string; line: number }; result: { recipe: NativeSpeechRecipe; revision: string; nativeEnabled: boolean; freshTakesAvailable: boolean; reusable: boolean } }
+  'play.previewSpeech': { params: { root: string; id: string; turn: string; line: number }; result: { recipe?: NativeSpeechRecipe; revision: string; nativeEnabled: boolean; freshTakesAvailable: boolean; reusable: boolean; status: 'ready' | 'blocked'; pronunciation: PronunciationResolution; sourceText: string; voice: string; model: string } }
   'audio.script': { params: { root: string; chapter: string }; result: { script?: AudioScript; stale: boolean; /** The voice each speaker of this chapter has, or will get, in the audio drama. */ cast?: { characters: Record<string, string>; extras: Record<string, string> }; /** What can make sound for this book, when something can. */ sound?: { model: string; shared: boolean; beds: 'generate' | 'browser' } } }
   'audio.build': { params: { root: string; chapter: string; force?: boolean }; result: JobStarted }
   'audio.synthesize': { params: { root: string; chapter: string; lines?: string[]; force?: boolean }; result: JobStarted }

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+import type { NovelCore, ProjectRuntime } from '../src/core/core'
 import { test, expect } from 'vitest'
 import { mkdtemp, rm, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -29,12 +30,12 @@ test.each(['line/chapter', 'audition', 'interactive'] as const)('%s: sealed book
     const before = await project!.audioScript('ch001')
     let auths = 0, posts = 0, runtimeResolutions = 0
     native = await createNativeSpeech({ config: { enabled: true, projectId: 'synthetic-project' }, stateDirectory: join(folder, 'native-state'), getAuthorizationHeaders: async () => { auths++; return { authorization: 'Bearer offline-placeholder' } }, request: () => { posts++; throw new Error('No network permitted') } })
-    const core = { ensureNativeSpeech: async () => { runtimeResolutions++; return native }, settingsOf: async () => ({ tts: { provider: 'gemini', nativeCloud: { enabled: true, projectId: 'synthetic-project' } } }) }
-    const runtime = { project: project! }
+    const core = { ensureNativeSpeech: async () => { runtimeResolutions++; return native }, settingsOf: async () => ({ tts: { provider: 'gemini', nativeCloud: { enabled: true, projectId: 'synthetic-project' } } }) } as unknown as NovelCore
+    const runtime = { project: project! } as ProjectRuntime
     const rejected = /native generation for sealed books is not supported/
     if (kind === 'line/chapter') {
       await expect(generateLineSpeech(core, runtime, { chapter: 'ch001', line: 'l1', intentId: 'synthetic-line-intent' })).rejects.toThrow(rejected)
-      await expect(generateChapterSpeech(core, runtime, { chapter: 'ch001', intentId: 'synthetic-chapter-intent', lines: [] }, {})).rejects.toThrow(rejected)
+      await expect(generateChapterSpeech(core, runtime, { chapter: 'ch001', intentId: 'synthetic-chapter-intent', lines: [] }, { origin: 'user' })).rejects.toThrow(rejected)
     } else if (kind === 'audition') {
       await expect(nativeAudition(core, runtime, { text: 'Synthetic sealed audition.', voice: 'Kore', intentId: 'synthetic-audition-intent' })).rejects.toThrow(rejected)
     } else {

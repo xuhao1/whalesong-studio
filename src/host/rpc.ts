@@ -12,6 +12,7 @@ import { stockVoices } from '../core/media/voices'
 import {
   audibleScript, audition, buildAudioScript, clearAudioScript, designCharacterVoice, exportChapterAudio, playable, previewVoices, removeAudioLine, reshapeAudioScript, soundPlan, synthesizeChapter, updateAudioLine,
 } from '../core/pipelines/audio'
+import { pronunciationHandlers } from '../core/pronunciation/host.mjs'
 import { speechStatus } from '../core/speech/runtime.mjs'
 import { previewLineSpeech, saveLineDelivery, generateLineSpeech, preflightChapterSpeech, generateChapterSpeech, listLineTakes, selectLineTake } from '../core/speech/studio.mjs'
 import { previewAudition, nativeAudition } from '../core/speech/audition.mjs'
@@ -144,6 +145,8 @@ export function createHandlers(service: NovelService): Handlers {
     })
     return { jobId: started.id }
   }
+
+  const pronunciation = pronunciationHandlers(core, root => open(root), async (runtime, kind, title, target, run) => job(runtime, kind, title, target, run))
 
   /** The crew role by role: the model each would run on — for a book, the one the book gives it — and whether that model can drive an agent. */
   const crewRoles = (settings: NovelSettings, manifest?: ProjectManifest): CrewView['roles'] => CREW_ROLES.map((role) => {
@@ -1473,6 +1476,7 @@ export function createHandlers(service: NovelService): Handlers {
     },
 
     // ── explicit native speech: all callers pass the existing authorized open gate ──
+    ...pronunciation,
     'speech.status': async ({ root, checkCredentials }) => await speechStatus(core, root ? await open(root) : undefined, { checkCredentials }),
     'audio.previewSpeech': async params => await previewLineSpeech(core, await open(params.root), params),
     'audio.saveDelivery': async params => await saveLineDelivery(core, await open(params.root), params),

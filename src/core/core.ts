@@ -22,6 +22,7 @@ import { CallLog } from './calls'
 import { hostOf } from '../shared/services'
 import { estimateTokens } from '../shared/text'
 import { createListener, type Listener } from './media/listen'
+import { guardPronunciationProvider } from './pronunciation/providers.mjs'
 import { createTtsProvider, type TtsProvider } from './media/tts'
 import { createSoundProvider, soundSetup, type SoundProvider } from './media/sound'
 import { BOOK_ENTRIES, MANIFEST_FILE, Project, ProjectError, type CreateProjectInput } from './project'
@@ -1073,7 +1074,7 @@ export class NovelCore {
       const design = metered.designVoice.bind(metered)
       gated.designVoice = request => through(() => design(request), request.signal !== undefined ? { signal: request.signal } : {})
     }
-    return gated
+    return runtime ? guardPronunciationProvider(runtime.project, settings, gated) : gated
   }
 
   /**

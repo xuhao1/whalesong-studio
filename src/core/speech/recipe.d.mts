@@ -15,6 +15,9 @@ export interface SpeechRecipe {
   sourceText: string
   synthesisText: string
   effectiveStyle: string
+  pronunciationBaseStyle?: string
+  pronunciationOwner?: import('../pronunciation/dto.js').PronunciationContext['speaker']
+  pronunciationSnapshot?: Record<string, unknown>
   provenance: any[]
   warnings: string[]
   recipeKey: string

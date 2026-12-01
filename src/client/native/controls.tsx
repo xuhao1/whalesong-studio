@@ -7,9 +7,13 @@ import { SpeechFence, SpeechIntent } from './policy'
 import { DeliveryGuidance } from './Delivery'
 import { speechAudio } from './audio'
 import { speechReceipt } from './receipt'
+import { PronunciationNotice } from '../pronunciation/Notice'
+import { requireReadyPreview, verifiedPreview } from '../pronunciation/policy'
+import { chapterQueue, type PronunciationPlan } from '../pronunciation/queue'
+import { RecordingPronunciationNotice, type RecordingPronunciation } from '../pronunciation/Recording'
 
 interface Preview {
-  recipe: { synthesisText: string; effectiveStyle: string; recipeKey: string; voice: string; model: string }
+  recipe?: { synthesisText: string; effectiveStyle: string; recipeKey: string; voice: string; model: string }
   revision: string
   savedRevision: string
   freshTakesAvailable: boolean
@@ -17,7 +21,7 @@ interface Preview {
   historicalAudio?: boolean
 }
 interface Take { takeId: string; state: string; selected?: boolean; compatible?: boolean; asset?: string; createdAt?: number | string; deliverySnapshot?: string }
-interface Plan { lines: { lineId: string; expectedRevision: string; expectedRecipeKey: string; reusable: boolean }[]; existingRecordings: number; historicalRecordings: number; uncached: number; nativeEnabled: boolean }
+type Plan = PronunciationPlan
 
 function takeDate(value: number | string | undefined): string {
   if (value === undefined) return ''
@@ -26,7 +30,7 @@ function takeDate(value: number | string | undefined): string {
 }
 
 /** Native line operations are never dispatched through the legacy synthesis route. */
-export function NativeSpeechLine({ line, chapter, player, onChanged }: { line: AudioLine; chapter: string; player?: LinePlayer; onChanged: () => void }) {
+export function NativeSpeechLine({ line, chapter, player, onChanged }: { line: AudioLine & RecordingPronunciation; chapter: string; player?: LinePlayer; onChanged: () => void }) {
   const { controller } = useStudio()
   const { root, project } = useProject()
   const t = useT()
@@ -67,8 +71,9 @@ export function NativeSpeechLine({ line, chapter, player, onChanged }: { line: A
     const value = await save()
     if (!current()) return
     saved.current = value.savedRevision
+    requireReadyPreview(value)
     if (!value.freshTakesAvailable) throw Error('Native generation unavailable; no paid intent was submitted.')
-    if (!preview || value.recipe.recipeKey !== preview.recipe.recipeKey) {
+    if (!preview?.recipe || value.recipe.recipeKey !== preview.recipe.recipeKey) {
       setPreview(value)
       throw Error('The exact request changed. Review this preview before generating; no paid intent was submitted.')
     }
@@ -85,6 +90,7 @@ export function NativeSpeechLine({ line, chapter, player, onChanged }: { line: A
   })
   return <details className="nv-native-speech">
     <summary>{t('Gemini 表演与录音', 'Gemini delivery & takes')}</summary>
+    <RecordingPronunciationNotice line={line} />
     <p className="nv-muted nv-small">{t('保存、预览、播放、选择和本地音高均不生成语音。生成使用 Cloud 配额与结算：8 RPM，并发 1，不自动重念。', 'Save, preview, playback, selection and local pitch never generate speech. Generation uses Cloud quota/billing: 8 RPM, concurrency 1, no automatic retakes.')}</p>
     <Field label={t('表演方式', 'Delivery mode')}><Select value={delivery.mode} disabled={busy} options={(['inherit', 'append', 'replace'] as const).map(value => ({ value, label: value }))} onChange={mode => { setDelivery({ ...delivery, mode }); setPreview(undefined); fence.current.invalidate() }} /></Field>
     {delivery.mode !== 'inherit' ? <TextArea disabled={busy} value={delivery.value?.text ?? ''} onChange={event => { setDelivery({ ...delivery, value: { ...delivery.value, text: event.target.value } }); setPreview(undefined); fence.current.invalidate() }} /> : null}
@@ -92,10 +98,11 @@ export function NativeSpeechLine({ line, chapter, player, onChanged }: { line: A
     <div className="nv-row-wrap">
       <Button disabled={busy} onClick={() => work(async current => { const value = await save(); if (current()) { saved.current = value.savedRevision; setPreview(value); onChanged() } })}>{t('保存表演 · 免费', 'Save delivery · free')}</Button>
       <Button disabled={busy} onClick={() => work(async current => { await inspect(current) })}>{t('预览精确请求 · 免费', 'Preview exact request · free')}</Button>
-      <Button disabled={busy || !preview?.freshTakesAvailable} onClick={() => generate('reuse-or-generate')}>{t('生成录音 · 优先复用', 'Generate recording · reuse first')}</Button>
-      <Button disabled={busy || !preview?.freshTakesAvailable} onClick={() => generate('new-take')}>{t('新录一遍 · 付费', 'New take · paid')}</Button>
+      <Button disabled={busy || !preview?.freshTakesAvailable || !verifiedPreview(preview) || preview.status !== 'ready'} onClick={() => generate('reuse-or-generate')}>{t('生成录音 · 优先复用', 'Generate recording · reuse first')}</Button>
+      <Button disabled={busy || !preview?.freshTakesAvailable || !verifiedPreview(preview) || preview.status !== 'ready'} onClick={() => generate('new-take')}>{t('新录一遍 · 付费', 'New take · paid')}</Button>
     </div>
-    {preview ? <details><summary>{t('精确文本与表演', 'Exact text & delivery')}</summary><p>{preview.recipe.voice} · {preview.recipe.model}</p><pre>{preview.recipe.synthesisText}</pre><pre>{preview.recipe.effectiveStyle}</pre><p>{preview.reusable ? t('有兼容录音，可免费复用', 'Compatible recording available for free reuse') : t('生成可能产生费用', 'Generation may incur charges')}</p>{preview.historicalAudio ? <p>{t('当前录音来自旧设置；保留播放，不自动重录。', 'Existing recording uses older settings; kept for playback, never automatically retaken.')}</p> : null}</details> : null}
+    {preview ? <PronunciationNotice value={preview} /> : null}
+    {preview?.recipe ? <details><summary>{t('精确文本与表演', 'Exact text & delivery')}</summary><p>{preview.recipe.voice} · {preview.recipe.model}</p><pre>{preview.recipe.synthesisText}</pre><pre>{preview.recipe.effectiveStyle}</pre><p>{preview.reusable ? t('有兼容录音，可免费复用', 'Compatible recording available for free reuse') : t('生成可能产生费用', 'Generation may incur charges')}</p>{preview.historicalAudio ? <p>{t('当前录音来自旧设置；保留播放，不自动重录。', 'Existing recording uses older settings; kept for playback, never automatically retaken.')}</p> : null}</details> : null}
     {takes.map(take => (
       <article key={take.takeId}>
         <p>{take.selected ? t('已选择', 'Selected') : t('候选', 'Candidate')} · {take.state} · {takeDate(take.createdAt)}</p>
@@ -134,13 +141,27 @@ export function NativeSpeechChapter({ chapter, player, onChanged }: { chapter: s
     const current = fence.current.lease(); setBusy(true); setError('')
     try {
       if (!start) { const next: Plan = await controller.api.call('audio.preflightSpeech', { root, chapter }); if (current()) setPlan(next) }
-      else if (plan?.nativeEnabled && plan.lines.length) {
+      else if (plan?.nativeEnabled) {
+        const queue = chapterQueue(plan)
+        if (!queue.verified || !queue.ready.length) throw Error('Pronunciation-aware preflight is unavailable. No paid intent submitted.')
         player.stop()
-        await controller.run('audio.generateChapter', { root, chapter, lines: plan.lines, intentId: intent.current.get(JSON.stringify([root, chapter, plan.lines]), () => crypto.randomUUID()) })
+        await controller.run('audio.generateChapter', { root, chapter, lines: queue.ready, intentId: intent.current.get(JSON.stringify([root, chapter, queue.ready]), () => crypto.randomUUID()) })
         if (current()) { onChanged?.(); setPlan(undefined) }
       }
     } catch (reason) { if (current()) setError(reason instanceof Error ? reason.message : String(reason)) }
     finally { if (current()) setBusy(false) }
   }
-  return <section className="nv-note"><h4>{t('原生 Gemini 录音', 'Native Gemini recordings')}</h4><Button disabled={busy} onClick={() => work(false)}>{t('检查未录音句子 · 免费', 'Preflight unrecorded lines · free')}</Button>{plan ? <><p>{t(`保留 ${plan.existingRecordings} 个现有录音；${plan.lines.length} 句未录音，其中 ${plan.uncached} 句可能付费。`, `${plan.existingRecordings} existing recordings retained; ${plan.lines.length} unrecorded lines, ${plan.uncached} potentially paid.`)}</p><Button disabled={busy || !plan.nativeEnabled || !plan.lines.length} onClick={() => work(true)}>{t('补齐未录音句子 · 配额/结算', 'Fill unrecorded lines · quota/billing')}</Button></> : null}<p className="nv-muted nv-small">{t('8 RPM，并发 1，不自动重念。停止保留已完成录音。不确定是否发出的请求不会自动重试。', '8 RPM, concurrency 1, no automatic retakes. Cancellation keeps completed recordings. Possibly sent requests are not automatically retried.')}</p>{error ? <p role="alert">{error}</p> : null}</section>
+  const queue = chapterQueue(plan)
+  return <section className="nv-note">
+    <h4>{t('原生 Gemini 录音', 'Native Gemini recordings')}</h4>
+    <Button disabled={busy} onClick={() => work(false)}>{t('检查未录音句子 · 免费', 'Preflight unrecorded lines · free')}</Button>
+    {plan ? <>
+      <p>{t(`保留 ${plan.existingRecordings} 个现有录音；${queue.ready.length} 句可排队，其中 ${plan.uncached} 句可能付费。`, `${plan.existingRecordings} existing recordings retained; ${queue.ready.length} ready lines, ${plan.uncached} potentially paid.`)}</p>
+      {!queue.verified ? <p role="alert">{t('后台需要刷新；未提交生成意图。', 'Backend needs refresh; no generation intent submitted.')}</p> : null}
+      {queue.blocked.map(line => <div key={line.lineId}><strong>{line.lineId}</strong><PronunciationNotice value={line} /></div>)}
+      <Button disabled={busy || !plan.nativeEnabled || !queue.verified || !queue.ready.length} onClick={() => work(true)}>{t('补齐可排队的未录音句子 · 配额/结算', 'Fill ready unrecorded lines · quota/billing')}</Button>
+    </> : null}
+    <p className="nv-muted nv-small">{t('8 RPM，并发 1，不自动重念。停止保留已完成录音。不确定是否发出的请求不会自动重试。', '8 RPM, concurrency 1, no automatic retakes. Cancellation keeps completed recordings. Possibly sent requests are not automatically retried.')}</p>
+    {error ? <p role="alert">{error}</p> : null}
+  </section>
 }

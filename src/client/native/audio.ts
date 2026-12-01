@@ -7,6 +7,7 @@ export class SpeechAudioLease {
     if (this.owner !== audio) this.owner?.pause()
     this.owner = audio
   }
+  owns(audio: Pausable): boolean { return this.owner === audio }
   release(audio: Pausable): void {
     audio.pause()
     if (this.owner === audio) this.owner = undefined

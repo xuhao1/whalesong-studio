@@ -2389,6 +2389,10 @@ export interface AudioLine {
   /** Delivery direction: emotion, pace, volume. */
   direction?: string
   delivery?: LineDelivery
+  /** Private recorded guidance receipt; public reader DTOs must whitelist fields. */
+  pronunciationRecording?: { schema: 1; rawAsset: string; rawSha256?: string; renderKey: string; baseRenderKey?: string; pronunciationSnapshot?: Record<string, unknown> }
+  pronunciationCurrency?: 'current' | 'historical' | 'unknown' | 'review'
+  pronunciationReview?: { recorded: { status: 'known' | 'unknown'; directives: import('../core/pronunciation/dto').PronunciationDirective[]; recipeKey?: string; takeId?: string }; current: { status: 'ready' | 'blocked'; directives: import('../core/pronunciation/dto').PronunciationDirective[]; recipeKey?: string; blockers?: import('../core/pronunciation/dto').PronunciationProblem[] }; terms?: string[]; blockers?: import('../core/pronunciation/dto').PronunciationProblem[]; code?: string; message?: string }
   speechRecipeKey?: string
   selectedTakeId?: string
   /** Immutable baseline; local pitch always derives from these original bytes. */

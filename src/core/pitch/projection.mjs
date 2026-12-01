@@ -7,6 +7,8 @@ import { identityHash, sha256, readAuthorizedAudio, resolvePitchAsset } from './
 import { normalizePitch, readWavInfo } from './renderer.mjs';
 import { legacyDeliveryContext, legacyDeliveryLine, recordedLegacyAuditionContext } from './legacy.mjs';
 import { importedLegacyPublicationProof } from './imported-legacy.mjs';
+import { verifiedHistoricalPronunciationBaseline, verifiedLegacyPronunciationBaseline } from '../pronunciation/recording.mjs';
+import { preparePronunciationChoice } from '../pronunciation/providers.mjs';
 const errorMessage = error => error instanceof Error ? error.message : String(error);
 function hasMeaningfulDeliverySpec(value) {
   if (value === void 0 || value === null) return false;
@@ -79,14 +81,21 @@ async function verifiedNativeBaseline(core, runtime, script, line, context) {
   if (!operation || !operation.artifact?.rawSha256) return false;
   const { lineSpeechContext } = await import('../speech/studio.mjs');
   const current = await lineSpeechContext(core, runtime, script.chapterId, line.id);
-  return current.recipe.recipeKey === line.speechRecipeKey && sha256(await readAuthorizedAudio(runtime.project, line.audio, { baseline: true })) === operation.artifact.rawSha256;
+  return current.recipe?.recipeKey === line.speechRecipeKey && sha256(await readAuthorizedAudio(runtime.project, line.audio, { baseline: true })) === operation.artifact.rawSha256;
 }
-async function eligibleBaseline(core, runtime, context, script, line, selected, importedProof) {
-  if (Object.hasOwn(line, 'selectedTakeId') || Object.hasOwn(line, 'speechRecipeKey')) return await verifiedNativeBaseline(core, runtime, script, line, context);
+async function eligibleBaseline(core, runtime, context, script, line, selected, importedProof, allowHistorical = false) {
+  if (Object.hasOwn(line, 'selectedTakeId') || Object.hasOwn(line, 'speechRecipeKey')) {
+    if (await verifiedNativeBaseline(core,runtime,script,line,context)) return true;
+    return allowHistorical && await verifiedHistoricalPronunciationBaseline(core,runtime,script,line,context,pitchOwner(line,context.characters));
+  }
+  if (line.pronunciationRecording) {
+    const choice=voiceFor(line,context.characters,context.settings,new Map(context.cast.taken),new Map(context.cast.extras));
+    return verifiedLegacyPronunciationBaseline(runtime.project,context.settings,choice,line,context.characters);
+  }
   if (context.nativeSpeech?.cutoverRequested && context.settings.provider === 'gemini') return !!importedProof;
   return line.renderKey === selected.expectedKey || matchesLegacyDeliveryBaseline(context, line);
 }
-async function pitchedLine(core, runtime, script, line, context, scripts, override, signal, readinessOnly = false) {
+async function pitchedLine(core, runtime, script, line, context, scripts, override, signal, readinessOnly = false, allowHistorical = false) {
   if (line.audible !== void 0) throw new Error("pitch: expected canonical script, not an audible projection");
   const owner = pitchOwner(line, context.characters);
   if (isSkipped(line, context.settings)) return { ...line, audible: { status: "skipped", baselineAsset: line.audio, baselineRenderKey: line.renderKey, semitones: 0, owner } };
@@ -96,7 +105,7 @@ async function pitchedLine(core, runtime, script, line, context, scripts, overri
   const importedProof = context.nativeSpeech?.cutoverRequested && context.settings.provider === "gemini" && !Object.hasOwn(line, 'speechRecipeKey') && !Object.hasOwn(line, 'selectedTakeId') ? await currentImportedLegacyProof(core, runtime, line, context) : undefined;
   const selected = pitchLineIdentity(context, script, line);
   const recordedWithPreviousDelivery = line.renderKey !== selected.expectedKey;
-  if (!owner || !line.audio || !line.renderKey || !await eligibleBaseline(core, runtime, context, script, line, selected, await currentImportedLegacyProof(core, runtime, line, context)) || context.settings.provider === "none") throw new Error("pitch: no eligible CURRENT baseline for this owner/provider/voice; no speech was purchased");
+  if (!owner || !line.audio || !line.renderKey || !await eligibleBaseline(core, runtime, context, script, line, selected, await currentImportedLegacyProof(core, runtime, line, context), allowHistorical) || context.settings.provider === "none") throw new Error("pitch: no eligible CURRENT baseline for this owner/provider/voice; no speech was purchased");
   const peers = scripts.flatMap(script => script.lines.filter(other => !isSkipped(other, context.settings) && other.audio === line.audio).map(other => ({ script, other })));
   const mixedIdentity = () => peers.map(({ script, other }) => pitchLineIdentity(context, script, other));
   for (const { other } of peers) {
@@ -115,7 +124,7 @@ async function pitchedLine(core, runtime, script, line, context, scripts, overri
     const currentContext = await pitchContext(core, runtime);
     const currentScript = await runtime.project.audioScript(script.chapterId);
     const currentLine = currentScript?.lines.find(other => other.id === line.id);
-    if (!currentLine || !await eligibleBaseline(core, runtime, currentContext, currentScript, currentLine, pitchLineIdentity(currentContext, currentScript, currentLine), await currentImportedLegacyProof(core, runtime, currentLine, currentContext))) return false;
+    if (!currentLine || !await eligibleBaseline(core, runtime, currentContext, currentScript, currentLine, pitchLineIdentity(currentContext, currentScript, currentLine), await currentImportedLegacyProof(core, runtime, currentLine, currentContext), allowHistorical)) return false;
     const currentScripts = await pitchScripts(runtime.project);
     const currentPeers = currentScripts.flatMap(script => script.lines.filter(other => !isSkipped(other, currentContext.settings) && other.audio === line.audio).map(other => pitchLineIdentity(currentContext, script, other)));
     const currentProof = importedProof ? await currentImportedLegacyProof(core, runtime, currentLine, currentContext) : undefined;
@@ -129,6 +138,17 @@ async function projectAudibleScript(core, runtime, canonicalScript, signal, { vi
   if (signal?.aborted) throw signal.reason ?? new DOMException("Cancelled", "AbortError");
   const context = await pitchContext(core, runtime);
   const importedProofs = new Map();
+  if (!viewOnly && context.settings.provider !== 'gemini') {
+    for (const line of canonicalScript.lines) if (line.audio && line.pronunciationRecording && !isSkipped(line,context.settings)) {
+      let compatible=false;
+      try {
+        const base=voiceFor(line,context.characters,context.settings,new Map(context.cast.taken),new Map(context.cast.extras));
+        const choice=await preparePronunciationChoice(runtime.project,context.settings,base,line,{source:{type:'script',id:canonicalScript.chapterId,chapterId:canonicalScript.chapterId,lineId:line.id},context:{chapterId:canonicalScript.chapterId,language:(await runtime.project.manifest()).language}});
+        compatible=speechRenderKey(context.settings,choice,line)===line.renderKey && await verifiedLegacyPronunciationBaseline(runtime.project,context.settings,base,line,context.characters);
+      } catch { /* Publication fails closed; view-only playback is handled independently. */ }
+      if (!compatible) throw new Error(`speech: changed pronunciation recordings block publication: ${line.id}; choose a compatible take; no automatic regeneration`);
+    }
+  }
   if (!viewOnly && context.nativeSpeech?.cutoverRequested && context.settings.provider === "gemini") {
     const { lineSpeechContext } = await import('../speech/studio.mjs');
     const stale = [];
@@ -138,7 +158,7 @@ async function projectAudibleScript(core, runtime, canonicalScript, signal, { vi
       const current = await lineSpeechContext(core, runtime, canonicalScript.chapterId, line.id);
       // Publication must prove the selected raw take even at pitch 0, where
       // pitchedLine deliberately preserves historical playback without DSP.
-      if (!line.speechRecipeKey || line.speechRecipeKey !== current.recipe.recipeKey || !await verifiedNativeBaseline(core, runtime, canonicalScript, line, context)) stale.push(line.id);
+      if (!line.speechRecipeKey || line.speechRecipeKey !== current.recipe?.recipeKey || !await verifiedNativeBaseline(core, runtime, canonicalScript, line, context)) stale.push(line.id);
     }
     if (stale.length) throw new Error(`speech: historical or changed selected recordings block publication: ${stale.join(", ")}. Select compatible takes; export never regenerates.`);
   }
@@ -147,7 +167,7 @@ async function projectAudibleScript(core, runtime, canonicalScript, signal, { vi
   for (const line of canonicalScript.lines) {
     if (signal?.aborted) throw signal.reason ?? new DOMException("Cancelled", "AbortError");
     try {
-      lines.push(await pitchedLine(core, runtime, canonicalScript, line, context, scripts, void 0, signal, readinessOnly));
+      lines.push(await pitchedLine(core, runtime, canonicalScript, line, context, scripts, void 0, signal, readinessOnly, viewOnly));
     } catch (error) {
       if (pitchCancellation(error, signal)) throw error;
       if (!viewOnly) {
@@ -189,7 +209,7 @@ async function retryLocalPitch(core, runtime, { chapter, lines: requested }, sig
     if (signal?.aborted) throw signal.reason ?? new DOMException("Cancelled", "AbortError");
     if (wanted && !wanted.has(line.id)) continue;
     try {
-      const projected = await pitchedLine(core, runtime, script, line, context, scripts, void 0, signal);
+      const projected = await pitchedLine(core, runtime, script, line, context, scripts, void 0, signal, false, true);
       if (signal?.aborted) throw signal.reason ?? new DOMException("Cancelled", "AbortError");
       if (projected.audible?.status === "baseline-missing" || !projected.audio && projected.audible?.status !== "skipped") throw new Error("pitch: baseline missing");
       ready.push(line.id);
@@ -339,9 +359,9 @@ async function pitchPreview(core, runtime, params, signal) {
     try {
       // Eligibility is required even when preview requests zero.
       const selected = pitchLineIdentity(context, script, line);
-      if (!line.audio || !line.renderKey || !await eligibleBaseline(core, runtime, context, script, line, selected, await currentImportedLegacyProof(core, runtime, line, context)) || context.settings.provider === "none") throw new Error("pitch: stale baseline");
+      if (!line.audio || !line.renderKey || !await eligibleBaseline(core, runtime, context, script, line, selected, await currentImportedLegacyProof(core, runtime, line, context), true) || context.settings.provider === "none") throw new Error("pitch: stale baseline");
       for (const peerScript of allScripts) for (const peer of peerScript.lines) if (!isSkipped(peer, context.settings) && peer.audio === line.audio && pitchOwnerKey(pitchOwner(peer, context.characters)) !== pitchOwnerKey(params.owner) && ownerPitch(context, pitchOwner(peer, context.characters)) !== semitones) throw new Error("pitch: shared mixed-speaker baseline has incompatible pitches");
-      const projected = await pitchedLine(core, runtime, script, line, context, allScripts, semitones, signal);
+      const projected = await pitchedLine(core, runtime, script, line, context, allScripts, semitones, signal, false, true);
       if (semitones !== 0) return { ...projected.audible, expectedProfileHash };
       const bytes = await readAuthorizedAudio(runtime.project, line.audio, { baseline: true });
       const info = readWavInfo(bytes);
