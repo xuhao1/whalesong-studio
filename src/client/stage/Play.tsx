@@ -13,6 +13,8 @@ import {
   useMediaUrl, useProject, useStudio, useT, plainEnter,
 } from '../ui'
 import { Ambience } from './ambience'
+import { useNativeSpeech } from '../native/useNative'
+import { NativeInteractiveRecording } from '../native/Interactive'
 
 type Summary = Pick<PlaySession, 'id' | 'title' | 'updatedAt' | 'outcome' | 'player' | 'cast' | 'anchorChapter'>
 
@@ -158,6 +160,7 @@ function PlayRoom({ id, fresh, onExit }: { id: string; fresh: boolean; onExit: (
   const t = useT()
   const { project, root } = useProject()
   const mediaUrl = useMediaUrl()
+  const native = useNativeSpeech()
   const [session, setSession] = useState<PlaySession | undefined>()
   const [error, setError] = useState<string | undefined>()
   const [turnAt, setTurnAt] = useState(0)
@@ -253,7 +256,7 @@ function PlayRoom({ id, fresh, onExit }: { id: string; fresh: boolean; onExit: (
       void audio.play().catch(() => {})
     }
     if (step.kind === 'line' && step.line.audio !== undefined) play(step.line.audio)
-    else {
+    else if (!native) {
       controller.api.call('play.voice', { root, id: session.id, turn: turn.id, line: step.kind === 'line' ? step.index : -1 }).then(result => { play(result.path) }, (reason: unknown) => {
         if (cancelled) return
         setPrefs({ voice: false })
@@ -262,7 +265,7 @@ function PlayRoom({ id, fresh, onExit }: { id: string; fresh: boolean; onExit: (
     }
     return () => { cancelled = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prefs.voice, session?.id, turn?.id, stepAt])
+  }, [prefs.voice, session?.id, turn?.id, stepAt, native, root])
 
   // Paint the scene and the speaker when asked to.
   const paintScene = useCallback((force: boolean): void => {
@@ -374,6 +377,7 @@ function PlayRoom({ id, fresh, onExit }: { id: string; fresh: boolean; onExit: (
         {thinking ? <div className="nv-play-thinking"><Spinner size={14} /> {t('对方正在回应…', 'They are responding…')}</div> : null}
       </div>
 
+      {native && turn !== undefined && step !== undefined ? <NativeInteractiveRecording key={`${root}:${session.id}:${turn.id}:${stepAt}`} session={session.id} turn={turn.id} line={step.kind === 'line' ? step.index : -1} onChanged={async () => { setSession(await controller.api.call('play.get', { root, id: session.id })) }} /> : null}
       {atEnd && !thinking ? (
         ended ? (
           <div className="nv-play-end nv-card">

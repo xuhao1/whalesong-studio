@@ -37,6 +37,7 @@ import {
 import { wayWord } from '../Material'
 import { QuickSetup, Readiness, Signature } from './Setup'
 import { CallsKept } from '../Calls'
+import { NativeSpeechSettings, NarratorPitch } from '../native/Settings'
 
 const ROLES: { role: TextRole; label: [string, string]; hint: [string, string] }[] = [
   { role: 'writer', label: ['写手', 'Writer'], hint: ['写正文、续写、改写。选文笔最好的模型。', 'Prose, continuations, rewrites. Pick the best stylist.'] },
@@ -1824,6 +1825,7 @@ function ImageSection({ value, keys, onChange, t, advanced, only }: { value: Ima
 
 const TTS_OPTIONS: { value: TtsProviderKind; label: [string, string] }[] = [
   { value: 'none', label: ['不使用', 'Off'] },
+  { value: 'gemini', label: ['Google Cloud · 原生 Gemini TTS（自行配置 ADC）', 'Google Cloud · native Gemini TTS (own ADC)'] },
   { value: 'qwen-audiogen', label: ['阿里云百炼 · 音频生成（推荐）', 'Aliyun Bailian · audio generation (recommended)'] },
   { value: 'qwen-realtime', label: ['阿里云百炼 · Qwen Omni 实时', 'Aliyun Bailian · Qwen Omni realtime'] },
   { value: 'dashscope', label: ['阿里云百炼 · Qwen TTS（可设计声线）', 'Aliyun Bailian · Qwen TTS (voice design)'] },
@@ -1833,6 +1835,7 @@ const TTS_OPTIONS: { value: TtsProviderKind; label: [string, string] }[] = [
 
 /** How a speech protocol takes its voices, in a few words beside a model. */
 const SPEECH_NOTE: Record<Exclude<TtsProviderKind, 'none'>, [string, string]> = {
+  gemini: ['原生 Cloud · ADC', 'native Cloud · ADC'],
   'qwen-audiogen': ['用文字描述音色', 'voices in words'],
   'qwen-realtime': ['实时朗读 · 固定音色', 'realtime · stock voices'],
   dashscope: ['固定音色表 · 可设计声线', 'stock voices · voice design'],
@@ -1896,7 +1899,7 @@ function TtsSection({ value, keys, voices, savedProvider, onChange, t }: { value
         </Field>
         {value.provider !== 'none' ? (
           <>
-            <EndpointField value={value.baseURL ?? ''} placeholder={endpoint} hint={value.provider === 'qwen-realtime' ? 'wss://…/api-ws/v1/realtime' : value.provider === 'qwen-audiogen' || value.provider === 'dashscope' ? t('百炼的域名；专属域名也可以', 'The Bailian domain; a workspace domain works too') : undefined} t={t} onChange={(baseURL) => { onChange(without(value, 'baseURL', baseURL)) }} />
+            {value.provider !== 'gemini' ? <><EndpointField value={value.baseURL ?? ''} placeholder={endpoint} hint={value.provider === 'qwen-realtime' ? 'wss://…/api-ws/v1/realtime' : value.provider === 'qwen-audiogen' || value.provider === 'dashscope' ? t('百炼的域名；专属域名也可以', 'The Bailian domain; a workspace domain works too') : undefined} t={t} onChange={(baseURL) => { onChange(without(value, 'baseURL', baseURL)) }} />
             <KeyField endpoint={endpoint} refName={value.apiKeyRef} keys={keys} t={t} onRef={(name) => { onChange(without(value, 'apiKeyRef', name)) }} />
             <ModelField
               label={t('模型', 'Model')}
@@ -1925,17 +1928,19 @@ function TtsSection({ value, keys, voices, savedProvider, onChange, t }: { value
                 })
               }}
             />
+            </> : null}
             {value.provider === 'dashscope' ? <Field label={t('专属声线所用模型', 'Model for designed voices')}><TextInput value={value.designedVoiceModel ?? ''} placeholder={providerDefault('tts', 'dashscope').designedVoiceModel ?? ''} onChange={(event) => { onChange(without(value, 'designedVoiceModel', event.target.value)) }} /></Field> : null}
             <Field label={t('旁白音色', 'Narrator voice')} hint={inWords ? t('这个模型用文字描述音色，如"沉稳、有故事感的中年男声"', 'This model takes voices in words, e.g. "a calm middle-aged man with a storyteller\'s warmth"') : undefined}>
               <TextInput list={id} value={value.narratorVoice ?? ''} placeholder={inWords ? t('留空用默认旁白', 'empty for the default narrator') : ''} onChange={(event) => { onChange(without(value, 'narratorVoice', inWords ? event.target.value : event.target.value.trim())) }} />
             </Field>
-            <Field label={t('并发数', 'Parallel requests')} hint={t(`默认 ${PARALLEL_DEFAULT}，最多 ${PARALLEL_MAX}`, `${PARALLEL_DEFAULT} by default, ${PARALLEL_MAX} at most`)}><TextInput inputMode="numeric" value={value.concurrency !== undefined ? String(value.concurrency) : ''} placeholder={String(PARALLEL_DEFAULT)} onChange={(event) => { onChange(without(value, 'concurrency', parallel(event.target.value))) }} /></Field>
+            {value.provider !== 'gemini' ? <><Field label={t('并发数', 'Parallel requests')} hint={t(`默认 ${PARALLEL_DEFAULT}，最多 ${PARALLEL_MAX}`, `${PARALLEL_DEFAULT} by default, ${PARALLEL_MAX} at most`)}><TextInput inputMode="numeric" value={value.concurrency !== undefined ? String(value.concurrency) : ''} placeholder={String(PARALLEL_DEFAULT)} onChange={(event) => { onChange(without(value, 'concurrency', parallel(event.target.value))) }} /></Field>
             <Field label={t('不合格时最多重念', 'Retakes when a line fails the check')} hint={t('没念完、没声音、念错字、不像这个角色、语气没演出来时重念几次。填 0 不重念。', 'How many times a line is read again when cut short, silent, misread, unlike the voice or played flat. 0: never.')}>
               <TextInput inputMode="numeric" value={value.retakes !== undefined ? String(value.retakes) : ''} placeholder="2" onChange={(event) => { const count = number(event.target.value); onChange(without(value, 'retakes', count !== undefined ? Math.max(0, Math.min(4, Math.round(count))) : undefined)) }} />
             </Field>
             <Field label={t('听检的模型', 'Listening model')} hint={t('每录一句由它听一遍：字念对没有、还是不是这个声音、语气到没到位。百炼的 omni 模型，用百炼的 key。填 none 不听，只查时长和音量。', 'Hears every take: the words, the voice, how far the delivery went. An omni model on Bailian, with the Bailian key. none: not heard; only length and loudness are checked.')}>
               <TextInput value={value.listenModel ?? ''} placeholder={providerDefault('tts', value.provider).listenModel ?? 'none'} onChange={(event) => { onChange(without(value, 'listenModel', event.target.value.trim())) }} />
             </Field>
+            </> : null}
             <Field label={t('对白之间的"他说"', 'The "he said" between spoken lines')} hint={t('“某某说”这类提示语念不念。脚本里可以逐行改。', 'Whether "he said" tags are read aloud. Each line can be set in the script.')}>
               <Select<'drop' | 'read'> value={value.speechTags ?? 'drop'} options={[{ value: 'drop', label: t('不念（广播剧）', 'Unspoken (audio drama)') }, { value: 'read', label: t('照念（有声书）', 'Read (audiobook)') }]} onChange={(speechTags) => { onChange(without(value, 'speechTags', speechTags === 'drop' ? undefined : speechTags)) }} />
             </Field>
@@ -1945,6 +1950,8 @@ function TtsSection({ value, keys, voices, savedProvider, onChange, t }: { value
           </>
         ) : null}
       </div>
+      <NativeSpeechSettings value={value} onChange={onChange} />
+      <NarratorPitch value={value} onChange={onChange} />
       {value.provider !== 'none' ? (
         <>
           {inWords ? <p className="nv-note">{t('这个模型没有固定音色表：声音由人物卡上的“声音”描述决定。', 'This model has no fixed voices: a voice comes from the description on the character\'s card.')}</p> : null}

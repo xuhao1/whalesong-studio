@@ -1,0 +1,3 @@
+# User-installed runtime dependency; no environments or wheels are distributed.
+# NumPy is BSD-3-Clause; see THIRD_PARTY.md and the installed distribution notices.
+numpy>=1.24,<3

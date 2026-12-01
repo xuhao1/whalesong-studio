@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+import { createHash } from 'node:crypto'
 /**
  * Interludes: a playable scene branched off the canon.
  *
@@ -9,7 +10,7 @@
  * manuscript changes until the author decides what the scene was: thrown away,
  * kept as a side story, or novelized into a chapter.
  */
-import type { AmbiencePreset, CharacterCard, PlayLine, PlaySession, PlayTurn } from '../../shared/types'
+import type { AmbiencePreset, CharacterCard, PlayLine, PlaySession, PlayTurn, PlaySpeechRecording } from '../../shared/types'
 import { PLAY_CONTEXT_DEFAULT } from '../../shared/types'
 import { clip, hashText, newId, sameName } from '../../shared/text'
 import type { NovelCore, ProjectRuntime, TaskContext } from '../core'
@@ -19,7 +20,12 @@ import type { Project } from '../project'
 import { ProjectError } from '../project'
 import { directorSystem, directorTask, novelizeSystem } from '../prompts'
 import { L, promptLanguage, renderStyle, withStyleExtra } from '../render'
-import { AMBIENCE, earsFor, openCast, requireSpeech, retakesOf, speakChecked, speechRequest, voiceBank, voiceFor } from './audio'
+import { AMBIENCE, audiblePerformance, earsFor, openCast, requireSpeech, retakesOf, speakChecked, speechRequest, voiceBank, voiceFor, speakerCard, readAuthorizedAudio, writeAuthorizedAudio, sha256 } from './audio'
+import { KeyedMutex } from '../util/async'
+import type { SpeechRecipe } from '../speech/recipe.mjs'
+import { resolveSpeechRecipe, canonical } from '../speech/recipe.mjs'
+import { synthesizeInteractive } from '../speech/interactive.mjs'
+import { nativeCastChoice } from '../speech/casting.mjs'
 import { scheduleDigest } from './digest'
 import { artDirectionOf, illustrate, renderImage } from './illustrate'
 import { cleanProse } from './write'
@@ -154,8 +160,12 @@ async function runTurn(core: NovelCore, runtime: ProjectRuntime, session: PlaySe
     ...(value.ended === true ? { ended: true } : {}),
     createdAt: new Date().toISOString(),
   }
-  const updated: PlaySession = { ...session, turns: [...session.turns, turn], ...(Object.keys(nextState).length > 0 ? { state: nextState } : {}) }
-  await project.savePlaySession(updated)
+  await playSpeechLocks.run(`${project.root}|${session.id}`, async () => {
+    const fresh = await requireSession(project, session.id)
+    if (JSON.stringify(fresh.turns.map(turn => turn.id)) !== JSON.stringify(session.turns.map(turn => turn.id))) throw new Error('play: session changed while directing the next turn')
+    const updated: PlaySession = { ...fresh, turns: [...fresh.turns, turn], ...(Object.keys(nextState).length > 0 ? { state: nextState } : {}) }
+    await project.savePlaySession(updated)
+  })
   return turn
 }
 
@@ -210,33 +220,165 @@ export async function playTurn(core: NovelCore, runtime: ProjectRuntime, params:
 
 /** Drop the last turn so the human can try something else. */
 export async function rewindPlay(runtime: ProjectRuntime, id: string): Promise<PlaySession> {
-  const session = await requireSession(runtime.project, id)
-  if (session.turns.length <= 1) return session
-  const next: PlaySession = { ...session, turns: session.turns.slice(0, -1) }
-  await runtime.project.savePlaySession(next)
-  return next
+  return await playSpeechLocks.run(`${runtime.project.root}|${id}`, async () => {
+    const session = await requireSession(runtime.project, id)
+    if (session.turns.length <= 1) return session
+    const next: PlaySession = { ...session, turns: session.turns.slice(0, -1) }
+    await runtime.project.savePlaySession(next)
+    return next
+  })
 }
 
 export async function setPlayOutcome(runtime: ProjectRuntime, id: string, outcome: NonNullable<PlaySession['outcome']>): Promise<PlaySession> {
-  const session = await requireSession(runtime.project, id)
-  const next: PlaySession = { ...session, outcome }
-  await runtime.project.savePlaySession(next)
-  return next
+  return await playSpeechLocks.run(`${runtime.project.root}|${id}`, async () => {
+    const session = await requireSession(runtime.project, id)
+    const next: PlaySession = { ...session, outcome }
+    await runtime.project.savePlaySession(next)
+    return next
+  })
+}
+
+export interface PlaySpeechParams { session: string; turn: string; line: number }
+export interface PlaySpeechPreview { recipe: SpeechRecipe; revision: string; reusable: boolean; providerCalls: number; nativeEnabled: boolean; freshTakesAvailable: boolean }
+export interface PlaySpeechResult { path: string; selected?: boolean; candidate?: boolean; operationId?: string; takeId?: string }
+const playSpeechLocks = new KeyedMutex()
+const recordingOf = (turn: PlayTurn, index: number): PlaySpeechRecording | undefined => index < 0 ? turn.narrationSpeech : turn.lines[index]
+const recordingIdentity = (value: PlaySpeechRecording | undefined): string => JSON.stringify([value?.audio ?? null, value?.rawAudio ?? null, value?.renderKey ?? null, value?.speechRecipeKey ?? null, value?.selectedTakeId ?? null, value?.speechProof ?? null])
+
+/** Resolve a native interactive request without buying or changing a take. */
+export async function previewPlaySpeech(core: NovelCore, runtime: ProjectRuntime, params: PlaySpeechParams): Promise<PlaySpeechPreview> {
+  const session = await requireSession(runtime.project, params.session)
+  const turn = session.turns.find(candidate => candidate.id === params.turn)
+  const saved = params.line < 0 ? undefined : turn?.lines[params.line]
+  if (!turn || params.line >= 0 && !saved) throw new ProjectError('novel/not-found', 'no such line')
+  const native = await core.ensureNativeSpeech(runtime)
+  if (!native) throw new Error('speech: enable native Cloud before previewing interactive speech')
+  const settings = (await core.settingsOf(runtime)).tts
+  const line = saved === undefined ? { kind: 'narration', text: turn.narration ?? '' } : { kind: 'dialogue', speaker: saved.character, speakerName: saved.speaker, text: saved.text, direction: [saved.emotion, saved.action].filter(Boolean).join('，') }
+  const choice = (await nativeCastChoice(runtime.project, settings, { lines: [line] }, line)).choice
+  const characters = await runtime.project.characters()
+  const card = saved?.character ? characters.find(card => card.id === saved.character) : saved ? speakerCard(characters, saved.speaker) : undefined
+  const defined = (value: Record<string, unknown>): any => Object.fromEntries(Object.entries(value).filter(([, value]) => value !== undefined && value !== null))
+  const recipe = resolveSpeechRecipe({ projectId: runtime.project.root, cloudProject: native.cloudProject, model: settings.nativeCloud?.model, sourceText: line.text, voice: choice.voice ?? settings.narratorVoice ?? 'Kore', projectDefaults: defined({ instructions: settings.deliveryInstructions, delivery: settings.delivery }), ...(card ? { profile: card.voiceProfile ?? {} } : !saved ? { narrator: defined({ instructions: settings.narratorInstructions, delivery: settings.narratorDelivery }) } : { profile: {} }), lineDelivery: line.direction ? { mode: 'append', value: { text: line.direction } } : { mode: 'inherit' } })
+  const revision = createHash('sha256').update(canonical({ session: session.id, turn: turn.id, index: params.line, line: Object.fromEntries(Object.entries(line).filter(([, value]) => value !== undefined)), recipeKey: recipe.recipeKey })).digest('hex')
+  return { ...native.operations.preview(recipe), revision, nativeEnabled: true, freshTakesAvailable: true }
+}
+
+/** Verify durable scope, current source/delivery, selected take and both raw copies.
+ * This helper never prepares an intent, acquires credentials or calls a provider. */
+async function verifyPlayRecording(core: NovelCore, runtime: ProjectRuntime, params: PlaySpeechParams, expected: PlaySpeechRecording): Promise<void> {
+  const native = await core.ensureNativeSpeech(runtime)
+  const proof = expected.speechProof
+  const current = await requireSession(runtime.project, params.session)
+  const turn = current.turns.find(turn => turn.id === params.turn)
+  const saved = turn && recordingOf(turn, params.line)
+  if (!native || !proof || !turn || recordingIdentity(saved) !== recordingIdentity(expected)) throw new Error('speech: interactive selection changed or has no native proof')
+  const operation = native.journal.getOperation(proof.operationId)
+  const raw = expected.rawAudio
+  if (!operation || operation.state !== 'completed' || operation.projectId !== runtime.project.root || operation.chapterId !== `play:${params.session}` || operation.lineId !== `${params.turn}:${params.line}` || operation.takeId !== expected.selectedTakeId || operation.intent?.expectedRevision !== proof.revision || operation.intent?.expectedRecipeKey !== expected.speechRecipeKey || operation.recipeKey !== expected.speechRecipeKey || expected.renderKey !== operation.recipeKey || raw !== `assets/audio/play/${params.session}/${operation.takeId}.wav` || expected.audio !== raw || operation.artifact?.rawSha256 !== proof.rawSha256) throw new Error('speech: interactive recording provenance is unproven')
+  const preview = await previewPlaySpeech(core, runtime, params)
+  if (preview.revision !== proof.revision || preview.recipe.recipeKey !== expected.speechRecipeKey) throw new Error('speech: interactive recording is historical; explicitly preview a new recording')
+  const [published, immutable] = await Promise.all([readAuthorizedAudio(runtime.project, raw, { baseline: true }), native.operations.verify(operation)])
+  if (sha256(published) !== proof.rawSha256 || sha256(immutable) !== proof.rawSha256) throw new Error('speech: interactive raw recording hash mismatch')
+}
+
+async function projectPlayRecording(core: NovelCore, runtime: ProjectRuntime, params: PlaySpeechParams, recording: PlaySpeechRecording, signal?: AbortSignal): Promise<string> {
+  await verifyPlayRecording(core, runtime, params, recording)
+  const session = await requireSession(runtime.project, params.session)
+  const turn = session.turns.find(turn => turn.id === params.turn)!
+  const saved = params.line < 0 ? undefined : turn.lines[params.line]
+  const result = await audiblePerformance(core, runtime, {
+    id: `${turn.id}:${params.line}`, kind: saved ? 'dialogue' : 'narration',
+    ...(saved?.character ? { speaker: saved.character } : {}), ...(saved?.speaker ? { speakerName: saved.speaker } : {}),
+    text: saved?.text ?? turn.narration ?? '', audio: recording.rawAudio, rawAudio: recording.rawAudio,
+    renderKey: recording.renderKey, speechRecipeKey: recording.speechRecipeKey,
+  }, { signal, legacyRecipeKey: recording.renderKey, recheck: async () => { try { await verifyPlayRecording(core, runtime, params, recording); return true } catch { return false } } })
+  await verifyPlayRecording(core, runtime, params, recording)
+  return result.audio ?? recording.rawAudio!
+}
+
+/** Read-only audible DTO: canonical session assets always remain raw. A pitch
+ * change is resolved again on every read; an invalid proof never falls back to
+ * buying speech or silently substituting the unshifted recording. */
+export async function audiblePlaySession(core: NovelCore, runtime: ProjectRuntime, session: PlaySession, { signal, viewOnly = true }: { signal?: AbortSignal; viewOnly?: boolean } = {}): Promise<PlaySession> {
+  const turns: PlayTurn[] = []
+  for (const turn of session.turns) {
+    const projected: PlayTurn = { ...turn, lines: turn.lines.map(line => ({ ...line })) }
+    for (let index = -1; index < turn.lines.length; index++) {
+      const recording = recordingOf(turn, index)
+      if (!recording?.speechProof) continue
+      try {
+        const audio = await projectPlayRecording(core, runtime, { session: session.id, turn: turn.id, line: index }, recording, signal)
+        if (index < 0) projected.narrationAudio = audio
+        else projected.lines[index]!.audio = audio
+      } catch (error) {
+        if (!viewOnly || signal?.aborted) throw error
+        if (index < 0) delete projected.narrationAudio
+        else delete projected.lines[index]!.audio
+      }
+    }
+    turns.push(projected)
+  }
+  return { ...session, turns }
 }
 
 /** Voice one line of a turn on demand; rendered audio is cached on the turn. */
-export async function voicePlayLine(core: NovelCore, runtime: ProjectRuntime, params: { session: string; turn: string; line: number }, task: TaskContext): Promise<{ path: string }> {
+export async function voicePlayLine(core: NovelCore, runtime: ProjectRuntime, params: PlaySpeechParams & { intentId?: string; expectedRevision?: string; expectedRecipeKey?: string }, task: TaskContext): Promise<PlaySpeechResult> {
   const { project } = runtime
   const session = await requireSession(project, params.session)
   const turn = session.turns.find(candidate => candidate.id === params.turn)
   // line -1 addresses the narration.
   const line = params.line < 0 ? undefined : turn?.lines[params.line]
   if (turn === undefined || (params.line >= 0 && line === undefined)) throw new ProjectError('novel/not-found', 'no such line')
-  if (line?.audio !== undefined) return { path: line.audio }
-  const provider = await requireSpeech(core, runtime)
   const settings = (await core.settingsOf(runtime)).tts
+  if (settings.provider === 'gemini' && settings.nativeCloud?.enabled) {
+    const initialRecording = recordingOf(turn, params.line)
+    if (!params.intentId && initialRecording?.speechProof) return { path: await projectPlayRecording(core, runtime, params, initialRecording, task.signal), selected: true }
+    const preview = await previewPlaySpeech(core, runtime, params)
+    if (!params.intentId || params.expectedRevision !== preview.revision || params.expectedRecipeKey !== preview.recipe.recipeKey) throw new Error('speech: preview interactive speech and confirm its current revision before generating')
+    if (project.sealed) throw new Error('speech: native generation for sealed books is not supported; the speech journal is not encrypted with the book')
+    const binding = preview.revision
+    const initialSelection = recordingIdentity(initialRecording)
+    const revalidate = async (): Promise<boolean> => { try { return (await previewPlaySpeech(core, runtime, params)).revision === binding } catch { return false } }
+    const castLine = line ? { kind: 'dialogue', speaker: line.character, speakerName: line.speaker, text: line.text, direction: [line.emotion, line.action].filter(Boolean).join('，') } : { kind: 'narration', text: turn.narration ?? '' }
+    await nativeCastChoice(project, settings, { lines: [castLine] }, castLine, { persist: true })
+    if (!await revalidate()) throw new Error('speech: interactive source or casting changed before dispatch; preview again')
+    const result = await synthesizeInteractive(core, runtime, { intentId: params.intentId, sessionId: session.id, turnId: turn.id, lineIndex: params.line, binding, request: { voice: preview.recipe.voice, text: preview.recipe.sourceText, direction: preview.recipe.effectiveStyle }, revalidate, signal: task.signal })
+    const native = await core.ensureNativeSpeech(runtime)
+    const immutable = native && await native.operations.verify(result.operation)
+    if (!immutable || sha256(immutable) !== result.operation.artifact.rawSha256 || sha256(result.bytes) !== result.operation.artifact.rawSha256) throw new Error('speech: interactive immutable response hash mismatch')
+    const path = `assets/audio/play/${session.id}/${result.operation.takeId}.wav`
+    let existing: Buffer | undefined
+    try { existing = await readAuthorizedAudio(project, path, { baseline: true }) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+    if (existing && sha256(existing) !== result.operation.artifact.rawSha256) throw new Error('speech: immutable interactive asset collision')
+    if (!existing) await writeAuthorizedAudio(project, path, immutable)
+    const recording: PlaySpeechRecording = {
+      audio: path, rawAudio: path, renderKey: result.operation.recipeKey,
+      speechRecipeKey: result.operation.recipeKey, selectedTakeId: result.operation.takeId,
+      speechProof: { operationId: result.operation.operationId, rawSha256: result.operation.artifact.rawSha256, revision: binding },
+    }
+    const selected = await playSpeechLocks.run(`${project.root}|${session.id}`, async () => {
+      if (!await revalidate()) return false
+      const fresh = await requireSession(project, session.id)
+      const currentTurn = fresh.turns.find(turn => turn.id === params.turn)
+      if (!currentTurn || recordingIdentity(recordingOf(currentTurn, params.line)) !== initialSelection) return false
+      if (sha256(await readAuthorizedAudio(project, path, { baseline: true })) !== recording.speechProof!.rawSha256) throw new Error('speech: interactive raw asset changed before selection')
+      await project.savePlaySession({ ...fresh, turns: fresh.turns.map(turn => turn.id !== params.turn ? turn : params.line < 0 ? { ...turn, narrationAudio: path, narrationSpeech: recording } : { ...turn, lines: turn.lines.map((entry, index) => index === params.line ? { ...entry, ...recording } : entry) }) })
+      return true
+    })
+    // A response whose source/selection changed remains an immutable candidate.
+    // It is never attached to newer text or substituted into the audible DTO.
+    if (!selected) return { path, selected: false, candidate: true, operationId: result.operation.operationId, takeId: result.operation.takeId }
+    return { path: await projectPlayRecording(core, runtime, params, recording, task.signal), selected: true, candidate: false, operationId: result.operation.operationId, takeId: result.operation.takeId }
+  }
+  if (line?.audio !== undefined) {
+    const projected = await audiblePerformance(core, runtime, { id: `${turn.id}:${params.line}`, kind: 'dialogue', speaker: line.character, speakerName: line.speaker, text: line.text, audio: line.audio }, { signal: task.signal })
+    return { path: projected.audio ?? line.audio }
+  }
+  const provider = await requireSpeech(core, runtime)
   const manifest = await project.manifest()
   const characters = await project.characters()
+  const profileBinding = JSON.stringify({ settings, characters })
   const text = line?.text ?? turn.narration ?? ''
   if (text.length === 0) throw new ProjectError('novel/empty', 'nothing to speak')
   // The interlude speaks with the book's voices: whoever was cast for the audio drama sounds the same here.
@@ -259,14 +401,24 @@ export async function voicePlayLine(core: NovelCore, runtime: ProjectRuntime, pa
   }
   await cast.save().catch(() => {})
   const path = `assets/${relative}`
-  if (line !== undefined) {
+  if (line !== undefined) await playSpeechLocks.run(`${project.root}|${session.id}`, async () => {
     const fresh = await requireSession(project, session.id)
+    const source = (entry: PlayLine): string => JSON.stringify([entry.speaker, entry.character, entry.text, entry.emotion, entry.action])
     await project.savePlaySession({
       ...fresh,
-      turns: fresh.turns.map(candidate => candidate.id !== turn.id ? candidate : { ...candidate, lines: candidate.lines.map((entry, index) => index === params.line ? { ...entry, audio: path } : entry) }),
+      turns: fresh.turns.map(candidate => candidate.id !== turn.id ? candidate : { ...candidate, lines: candidate.lines.map((entry, index) => index === params.line && !entry.audio && source(entry) === source(line) ? { ...entry, audio: path } : entry) }),
     })
-  }
-  return { path }
+  })
+  const legacyRecipeKey = hashText([settings.provider, choice.voice ?? '', choice.direction ?? '', text].join('|'))
+  const projected = await audiblePerformance(core, runtime, { id: `${turn.id}:${params.line}`, kind: line ? 'dialogue' : 'narration', ...(line?.character ? { speaker: line.character } : {}), ...(line?.speaker ? { speakerName: line.speaker } : {}), text, audio: path, rawAudio: path, renderKey: legacyRecipeKey }, { signal: task.signal, legacyRecipeKey, recheck: async () => {
+    if (JSON.stringify({ settings: (await core.settingsOf(runtime)).tts, characters: await project.characters() }) !== profileBinding) return false
+    const current = (await requireSession(project, session.id)).turns.find(candidate => candidate.id === turn.id)
+    const currentLine = params.line < 0 ? undefined : current?.lines[params.line]
+    const { audio: _audio, ...source } = currentLine ?? {}
+    const { audio: _previousAudio, ...previous } = line ?? {}
+    return !!current && JSON.stringify({ line: currentLine ? source : null, narration: current.narration ?? null }) === JSON.stringify({ line: line ? previous : null, narration: turn.narration ?? null })
+  } })
+  return { path: projected.audio ?? path }
 }
 
 /** Paint the background of a turn's scene; one picture per location is reused across turns. */
@@ -305,10 +457,12 @@ export async function paintPlayScene(core: NovelCore, runtime: ProjectRuntime, p
     // A place with reference art keeps its look when the time of day or the mood changes.
     ...(entry?.visualImage !== undefined ? { references: [{ path: entry.visualImage, label: L(lang, `场所「${entry.name}」`, `the place "${entry.name}"`) }] } : {}),
   }, task)
-  const fresh = await requireSession(project, session.id)
-  await project.savePlaySession({
-    ...fresh,
-    turns: fresh.turns.map((turn, index) => index === sceneTurn ? { ...turn, scene: { ...turn.scene, background: info.path } } : turn),
+  await playSpeechLocks.run(`${project.root}|${session.id}`, async () => {
+    const fresh = await requireSession(project, session.id)
+    await project.savePlaySession({
+      ...fresh,
+      turns: fresh.turns.map(turn => turn.id === session.turns[sceneTurn]?.id ? { ...turn, scene: { ...turn.scene, background: info.path } } : turn),
+    })
   })
   return { path: info.path }
 }
@@ -378,7 +532,9 @@ export async function novelizePlay(core: NovelCore, runtime: ProjectRuntime, par
     notes: L(lang, `由幕间「${session.title}」改写`, `Novelized from the interlude "${session.title}"`),
   }, line !== undefined ? { line: line.id } : after !== undefined ? { after: after.plan.id } : {})
   const saved = await project.saveChapterText(plan.id, text, { snapshot: false, status: 'drafted' })
-  await project.savePlaySession({ ...(await requireSession(project, session.id)), outcome: 'novelized', novelizedChapter: plan.id, ...(line !== undefined ? { novelizedLine: line.id } : {}) })
+  await playSpeechLocks.run(`${project.root}|${session.id}`, async () => {
+    await project.savePlaySession({ ...(await requireSession(project, session.id)), outcome: 'novelized', novelizedChapter: plan.id, ...(line !== undefined ? { novelizedLine: line.id } : {}) })
+  })
   await scheduleDigest(core, runtime, plan.id, task)
   task.job?.result({ chapterId: plan.id })
   return { chapterId: plan.id, title, words: saved.words, ...(line !== undefined ? { line: { id: line.id, title: line.title } } : {}) }
