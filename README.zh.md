@@ -91,7 +91,7 @@
 
 ## 安装
 
-需要 DeepSeek Harness `0.2.0-rc.2` 及以上（`< 0.3`）。桌面版和 Web 界面（`dsh web`）都能用。
+需要 DeepSeek Harness `0.2.0-rc.2` 及以上（`< 0.5`）。桌面版和 Web 界面（`dsh web`）都能用。
 
 ### 桌面版
 

@@ -34,7 +34,7 @@
 
 ## 1. 安装
 
-需要 DeepSeek Harness `0.2.0-rc.2` 及以上（`< 0.3`）。
+需要 DeepSeek Harness `0.2.0-rc.2` 及以上（`< 0.5`）。
 
 ### 桌面版
 

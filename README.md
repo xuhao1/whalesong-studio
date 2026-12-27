@@ -91,7 +91,7 @@ Everything it does, in full: **[docs/features.md](./docs/features.md)**.
 
 ## Install
 
-Requires DeepSeek Harness `0.2.0-rc.2` or later (`< 0.3`). It works in the Desktop app and the Web UI (`dsh web`).
+Requires DeepSeek Harness `0.2.0-rc.2` or later (`< 0.5`). It works in the Desktop app and the Web UI (`dsh web`).
 
 ### Desktop app
 

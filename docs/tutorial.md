@@ -34,7 +34,7 @@ A few names first; they are used all the way down.
 
 ## 1. Install
 
-DeepSeek Harness `0.2.0-rc.2` or later (`< 0.3`).
+DeepSeek Harness `0.2.0-rc.2` or later (`< 0.5`).
 
 ### Desktop app
 
