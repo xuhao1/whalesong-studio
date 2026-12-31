@@ -4,7 +4,7 @@ Thanks for wanting to make Whalesong Studio better. This page covers how the cod
 
 ## Setup
 
-You need Node.js 22 or later. DeepSeek Harness itself is a dev dependency, so nothing else has to be installed.
+You need Node.js 20 or later. DeepSeek Harness itself is a dev dependency, so nothing else has to be installed.
 
 ```sh
 npm install        # installs dependencies; builds lib/ only when the checkout has none — a lib/ that is there is replaced by a release alone

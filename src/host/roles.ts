@@ -27,6 +27,7 @@ import {
 } from '@deepseek-ai/dsh-subagent'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-user-approval'
+import type {} from '@deepseek-ai/dsh-llm/types'
 import { createUserMessage, type ContextFormed } from '@deepseek-ai/dsh-llm'
 import { defineTool, type ParameterSchemaSpec } from '@deepseek-ai/dsh-tools'
 import { callScope, type AgentStep } from '../core/calls'
@@ -36,7 +37,7 @@ import { PROJECT_CONTEXT, SHOWRUNNER_SECTION, type RoleOutcome, type RoleRunner,
 import type { ModelRoute } from '../shared/types'
 import { imageBlocks, type ImageBlock } from './pictures'
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     /** What the Studio tells an agent of its own while it works. */
     'novel-studio': { kind: 'novel-studio' } & ContextFormed
@@ -106,21 +107,109 @@ interface Staged {
   managed?: boolean
 }
 
-/** DSH 0.2.1 and later start a child as an activation the Harness manages. */
+/** DSH 0.2.1+ starts a child as an activation the Harness manages; 0.2.1–0.2.2-rc.1 nested `request`, later releases flattened it. */
 interface Activations {
-  startActivation(spec: {
-    provider: string
-    label: string
-    request: { parent: Agent; prompt: unknown[]; agentOptions?: Record<string, unknown> }
-    signal: AbortSignal
-    delivery: 'caller'
-  }): Promise<Activation>
+  listChildren?: unknown
+  startActivation(spec: Record<string, unknown>): Promise<Activation>
 }
 
 interface Activation {
   childId: string
   result: Promise<SubagentResult>
   dispose(): Promise<void>
+}
+
+/**
+ * Restrict which of its parent's tools a role agent may see.
+ * DSH 0.2.0–0.2.2 exposed `scope.tools.schemas(child)`; DSH 0.2.3+ replaced it with
+ * `getAll(child)` / `getRegistration(name, child)` (and `names(child).restrictable`,
+ * which includes deferred `AgentToolRegistry` inclusions like `web_search` / `web_fetch`
+ * before `agent/created` fires) and forbids naming `run_code` in `restrict()`.
+ */
+export function restrictInheritedTools(
+  tools: {
+    names?(scope?: unknown): { restrictable: ReadonlySet<string> }
+    getAll?(scope?: unknown): readonly { name: string }[]
+    getRegistration?(name: string, scope?: unknown): unknown
+    schemas?(scope?: unknown): readonly { name: string }[]
+    restrict(filter: { allow?: string[]; deny?: string[] }): unknown
+  },
+  child: unknown,
+  inherit: NonNullable<RoleTask['inherit']>,
+): void {
+  const restrictable = (): string[] => {
+    if (typeof tools.names === 'function') {
+      try {
+        return [...tools.names(child).restrictable]
+      } catch {
+        // fall through to getAll / schemas
+      }
+    }
+    if (typeof tools.getAll === 'function') {
+      try {
+        return tools.getAll(child).map(tool => tool.name)
+      } catch {
+        return []
+      }
+    }
+    return tools.schemas?.(child).map(schema => schema.name) ?? []
+  }
+  if (inherit.mode === 'none') {
+    if (restrictable().length > 0) tools.restrict({ allow: [] })
+  } else if (inherit.mode === 'named') {
+    if (typeof tools.names === 'function') {
+      const available = tools.names(child).restrictable
+      const allow = [...new Set(inherit.names)].filter(name => name !== 'run_code' && available.has(name))
+      tools.restrict({ allow })
+    } else if (typeof tools.getRegistration === 'function') {
+      const allow = [...new Set(inherit.names)].filter(name => name !== 'run_code' && tools.getRegistration!(name, child) !== undefined)
+      tools.restrict({ allow })
+    } else {
+      const names = new Set(inherit.names)
+      tools.restrict({ allow: restrictable().filter(name => name !== 'run_code' && names.has(name)) })
+    }
+  } else {
+    const except = inherit.except
+    const deny = except !== undefined ? restrictable().filter(name => name !== 'run_code' && except(name)) : []
+    if (deny.length > 0) tools.restrict({ deny })
+  }
+}
+
+/**
+ * Build child session metadata across DSH 0.2.x (`(parent, depth, isSeeded, preset)`, 4 params)
+ * and DSH 0.2.3-alpha.4+ (`(parent, depth, preset)`, 3 params — passing `false` there would put a boolean in `agentPreset`).
+ */
+export function buildChildMeta(fn: (...args: never[]) => unknown, parent: Agent, depth: number): unknown {
+  return fn.length >= 4
+    ? (fn as unknown as (parent: Agent, depth: number, isSeeded: boolean) => unknown)(parent, depth, false)
+    : (fn as unknown as (parent: Agent, depth: number) => unknown)(parent, depth)
+}
+
+/**
+ * Apply delegated permission overrides across DSH 0.2.x (`(session, overrides)`, 2 params)
+ * and DSH 0.3+/0.4+ (`(childCtx, session, overrides)`, 3 params).
+ */
+export function applyDelegatedPolicy(fn: (...args: never[]) => unknown, scope: Context, session: Agent['session'], overrides: unknown): void {
+  if (fn.length >= 3) {
+    (fn as unknown as (ctx: Context, session: Agent['session'], overrides: unknown) => void)(scope, session, overrides)
+  } else {
+    (fn as unknown as (session: Agent['session'], overrides: unknown) => void)(session, overrides)
+  }
+}
+
+/**
+ * Build the spec for `ctx.subagents.startActivation()`.
+ * DSH 0.2.1–0.2.2-rc.1 exposed `listChildren()` and nested task options under `request`;
+ * later releases removed `listChildren()` and flattened `SubagentActivationSpec` together.
+ */
+export function buildActivationSpec(
+  subagents: { listChildren?: unknown },
+  input: { provider: string; label: string; parent: Agent; prompt: unknown[]; agentOptions: Record<string, unknown>; signal: AbortSignal; delivery: 'caller' },
+): Record<string, unknown> {
+  if (typeof subagents.listChildren === 'function') {
+    return { provider: input.provider, label: input.label, request: { parent: input.parent, prompt: input.prompt, agentOptions: input.agentOptions }, signal: input.signal, delivery: input.delivery }
+  }
+  return { provider: input.provider, label: input.label, parent: input.parent, prompt: input.prompt, agentOptions: input.agentOptions, signal: input.signal, delivery: input.delivery }
 }
 
 /** DSH 0.2.0 starts one and hands the run to the caller. */
@@ -200,18 +289,7 @@ export function createRoleRunner(ctx: Context, options: {
     scope.effect(() => () => { live.delete(child.id) }, 'novel: role agent')
 
     // ── which of the conversation's tools it sees ──
-    const inherited = scope.tools.schemas(child as never).map(schema => schema.name)
-    const inherit = task.inherit ?? { mode: 'none' as const }
-    if (inherit.mode === 'none') {
-      if (inherited.length > 0) scope.tools.restrict({ allow: [] })
-    } else if (inherit.mode === 'named') {
-      const names = new Set(inherit.names)
-      scope.tools.restrict({ allow: inherited.filter(name => names.has(name)) })
-    } else {
-      const except = inherit.except
-      const deny = except !== undefined ? inherited.filter(name => except(name)) : []
-      if (deny.length > 0) scope.tools.restrict({ deny })
-    }
+    restrictInheritedTools(scope.tools as Parameters<typeof restrictInheritedTools>[0], child, task.inherit ?? { mode: 'none' })
 
     // ── who it is ──
     scope.systemPrompt.section({
@@ -548,8 +626,8 @@ export function createRoleRunner(ctx: Context, options: {
   const provider: SubagentProvider = {
     name: CREW_PROVIDER,
     // The crew is started by the Studio, which composes each child itself: none of the tool-facing options apply.
-    // (DSH 0.2.0 asks about toolFilter and persona, 0.2.1 about agentPreset.)
-    capabilities: { agentOptions: true, agentPreset: false, outputSchema: false, depthLimit: true, toolFilter: false, persona: false } as SubagentProvider['capabilities'],
+    // (DSH 0.2.0 asks about toolFilter and persona; 0.2.1+ about agentPreset; 0.3.0-rc.4+ removed outputSchema.)
+    capabilities: { agentOptions: true, agentPreset: false, depthLimit: true, toolFilter: false, persona: false } as unknown as SubagentProvider['capabilities'],
     inheritsParentContext: false,
 
     async start(request: ResolvedSubagentStartRequest): Promise<SubagentRun> {
@@ -569,17 +647,16 @@ export function createRoleRunner(ctx: Context, options: {
       }
       const handle = await parent.ctx.agents.create({
         sessionId: sessionId as never,
-        parentAgent: parent,
-        meta: childSessionMeta(parent, depth, false),
+        meta: buildChildMeta(childSessionMeta as unknown as (...args: never[]) => unknown, parent, depth) as never,
         agentOptions: resolveChildAgentOptions(parent, request.agentOptions, depth),
         signal: request.signal,
         // Composition only: the scope is filled before the agent is announced, so nothing ever sees it half made.
-        setup: (scope, child) => {
-          appendDelegatedPolicyOverrides(child.session, inherited)
+        setup: async (scope, child) => {
+          applyDelegatedPolicy(appendDelegatedPolicyOverrides as unknown as (...args: never[]) => unknown, scope, child.session, inherited)
           // Joins the parent's composition and states the delegation's fixed scope; the persona and the tools are the role's own, below.
-          applyChildComposition(scope, parent, {})
+          await applyChildComposition(scope, parent, {})
           compose(scope, child, run)
-          // DSH 0.2.0 hands the provider the descriptor; 0.2.1 has none for a child the provider makes: the same record 0.2.0 wrote.
+          // DSH 0.2.0 hands the provider the descriptor; 0.2.1+ has none for a child the provider makes: the same record 0.2.0 wrote.
           describe(scope, (request as { descriptor?: unknown }).descriptor ?? { version: 3, mode: 'one-shot', provider: CREW_PROVIDER, label: run.task.label })
         },
       })
@@ -649,7 +726,7 @@ export function createRoleRunner(ctx: Context, options: {
       ...(task.signal !== undefined ? { signal: task.signal } : {}),
       setup: async (scope, child) => {
         // Nobody is there to answer a question about permissions: what would ask is refused, as it is for any delegated agent.
-        appendDelegatedPolicyOverrides(child.session, { permissionPreset: undefined, sandboxMode: undefined, approvalPolicy: ctx.get('approval') === undefined ? undefined : 'never' })
+        applyDelegatedPolicy(appendDelegatedPolicyOverrides as unknown as (...args: never[]) => unknown, scope, child.session, { permissionPreset: undefined, sandboxMode: undefined, approvalPolicy: ctx.get('approval') === undefined ? undefined : 'never', execHosts: undefined })
         if (preset !== undefined) await presets?.mount(scope, preset)
         compose(scope, child, run)
       },
@@ -711,12 +788,13 @@ export function createRoleRunner(ctx: Context, options: {
       task.signal?.addEventListener('abort', abort, { once: true })
       if (task.signal?.aborted === true) abort()
 
-      if (typeof (subagents as Partial<Activations>).startActivation === 'function') {
+      if (typeof (subagents as unknown as Partial<Activations>).startActivation === 'function') {
         // DSH 0.2.1 and later: the Harness manages the child's activation and hands its result to the Studio alone.
         run.managed = true
         let activation: Activation
         try {
-          activation = await (subagents as unknown as Activations).startActivation({ provider: CREW_PROVIDER, label: task.label, request: { parent, prompt, agentOptions }, signal: controller.signal, delivery: 'caller' })
+          const activations = subagents as unknown as Activations
+          activation = await activations.startActivation(buildActivationSpec(activations, { provider: CREW_PROVIDER, label: task.label, parent, prompt, agentOptions, signal: controller.signal, delivery: 'caller' }))
         } catch (error) {
           task.signal?.removeEventListener('abort', abort)
           throw error

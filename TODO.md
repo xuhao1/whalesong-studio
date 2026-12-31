@@ -3,17 +3,18 @@
 > 由 Claude 维护：您每追加一条要求，先把**原话**记到这里再动手；做完改状态，写明怎么验证的。
 > **这里只放还没解决的**（您 2026-10-13 定的，#347）。做完的条目——原话、做法、实测、如实说，一个字没删——在 [`todo/`](./todo/README.md)：按编号的索引、每一版做了什么、您答复过的"等您决定"都在那里。
 > 状态：⏳ 进行中 · 📝 待办 · ✅ 做完并在开发实例里实测过 · 🔁 做完（有测试），等发布后您重启 DSH 验证 · ❓ 等您决定
-> 编号：两场会话都在往这里记，为了不撞号——另一场会话记的接着往后排（现在到 65），这场会话直接从您那里收到的从 **100** 开始编（已有的 #60 不动；现在到 485）。
+> 编号：两场会话都在往这里记，为了不撞号——另一场会话记的接着往后排（现在到 65），这场会话直接从您那里收到的从 **100** 开始编（已有的 #60 不动；现在到 488）。
 
-最后更新：2026-12-28
+最后更新：2026-12-31
 
 ## 版本状态
 
-- **12-28 发布了 0.1.9（构建号 `f6621b9eaa1c`）。** 这一版：
-  - **兼容 DeepSeek Harness 0.4.x**：`peerDependencies` 中 `@deepseek-ai/dsh`、`@deepseek-ai/dsh-tools`、`@deepseek-ai/dsh-subagent` 的上限从 `<0.3.0` 放宽到 `<0.5.0`，使 DSH `0.4.0-rc.1`（及 `0.3.x` / `0.2.x`）无需版本豁免即可直接加载鲸歌工坊；安装说明同步更新。
+- **12-31 发布了 0.1.10（构建号 `d4735be22bba`）。** 这一版（#487、#488）：
+  - **完整适配 DeepSeek Harness 0.4.x（`0.4.0-rc.2`）**（保持 `0.2.0-rc.2`–`0.4.x` 兼容）：工作区目录改经 `workspaceRegistry.environments` 解析（修复打开工坊报 `path` undefined 崩溃）；剧组子代理适配 `tools.names(child).restrictable`（保留延迟挂载的 `web_search` / `web_fetch`、过滤 `run_code`）、`childSessionMeta` / `appendDelegatedPolicyOverrides` / `startActivation` / `applyChildComposition` 与 `@deepseek-ai/dsh-llm/types`；会话模型切换改读 `agent.model.current()`；右侧栏全屏切换适配 `isFullscreen` / `enterFullscreen` / `exitFullscreen`。
+  - **扩展 Node.js 支持范围**：`engines.node` 放宽到 `>=20`，构建目标改为 `node20`（覆盖 Node 20 / 22 / 24 / 26+），README 与贡献文档同步更新。
   - **要您在 DSH 里做的**：重启 DSH（只换插件，书的格式、设置、key 都不变）。
-  - **怎么验证的**：`npm run release`（类型检查 + 831 条测试全过）；已在 DSH `0.4.0-rc.1` 的 `dsh web` 上实测加载插件并验证 `RemoteDoor`（4329）和 `ShareServer`（4319）端到端可用。
-- **做完了、还没发布的**（您说发布才发布，#362）：（现在没有。）
+  - **怎么验证的**：`npm run release`（类型检查 + 835 条测试全过，构建号 `d4735be22bba`）；隔离 DSH `0.4.0-rc.2`（`whalesong-studio` 与旧别名 `dsh-novel-writer`）端到端实测总编、剧组真子代理（含 `web_fetch`）、独立审校 agent、React 19 `ToolRow` 与右侧栏全屏切换全过、0 报错。
+- **做完了、还没发布的**（您说发布才发布，#362）：（无）
 - 更早的每一版、版本和提交的对照：[`todo/releases.md`](./todo/releases.md)。
 
 ---

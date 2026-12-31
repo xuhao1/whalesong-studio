@@ -4,6 +4,14 @@
 > 发布新的一版：在最上面添一条，并把 `TODO.md` 里"版本状态"的那一条换成它。
 > 各条里的 #编号 在 [`README.md`](./README.md) 的索引里查。
 
+- **12-31 发布了 0.1.10（构建号 `d4735be22bba`）。** 这一版（#487、#488）：
+  - **完整适配 DeepSeek Harness 0.4.x（`0.4.0-rc.2`）**（保持 `0.2.0-rc.2`–`0.4.x` 运行时向后兼容）：
+    - 工作区目录改由 `workspaceRegistry.environments` 解析（回退 `workspace.path`），修复打开鲸歌工坊时 `workspace.info` 抛出 `The "path" argument must be of type string. Received undefined` 的崩溃；
+    - 剧组角色 agent 与子代理适配 `dsh-tools`（优先读 `tools.names(child).restrictable`，保留 DSH 0.4 延迟挂载的 `web_search` / `web_fetch`，过滤保留名 `run_code`）、`childSessionMeta` 3/4 参、`appendDelegatedPolicyOverrides` 2/3 参、拍平的 `SubagentActivationSpec`、`await applyChildComposition` 以及 `@deepseek-ai/dsh-llm/types`；
+    - 优先读取 `agent.model.current()` 跟进 DSH 0.4 会话内模型切换；右侧栏全屏切换优先调 `isFullscreen()` / `enterFullscreen()` / `exitFullscreen()`。
+  - **扩展 Node.js 支持范围**：`engines.node` 放宽至 `>=20`、服务端构建目标调整为 `node20`（覆盖 Node 20 / 22 / 24 / 26+），同步更新 README 与贡献文档。
+  - **要您在 DSH 里做的**：重启 DSH（只换插件，书的格式、设置、key 都不变）。
+  - **怎么验证的**：`npm run release`（类型检查 + 835 条测试全过，构建号 `d4735be22bba`）；已在隔离的 DSH `0.4.0-rc.2`（`whalesong-studio` 和旧包名 `dsh-novel-writer` 两种配置）端到端实测打开工坊、建书、`novelist` 总编 51 工具、`novel_crew` 策划真子代理（含 `web_fetch`）、独立角色 `ai.review`、React 19 `ToolRow` 及右侧栏全屏切换，全链路 0 报错。
 - **12-28 发布了 0.1.9（构建号 `f6621b9eaa1c`）。** 这一版：
   - **兼容 DeepSeek Harness 0.4.x**：`peerDependencies` 中 `@deepseek-ai/dsh`、`@deepseek-ai/dsh-tools`、`@deepseek-ai/dsh-subagent` 的上限从 `<0.3.0` 放宽到 `<0.5.0`，使 DSH `0.4.0-rc.1`（及 `0.3.x` / `0.2.x`）无需版本豁免即可直接加载鲸歌工坊；安装说明同步更新。
   - **要您在 DSH 里做的**：重启 DSH（只换插件，书的格式、设置、key 都不变）。

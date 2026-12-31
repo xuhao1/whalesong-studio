@@ -8,8 +8,8 @@
 
 <p align="center">
   <a href="./LICENSE"><img alt="许可证：LGPL-3.0-or-later" src="https://img.shields.io/badge/license-LGPL--3.0--or--later-blue"></a>
-  <a href="https://github.com/deepseek-ai/deepseek-harness"><img alt="DeepSeek Harness 0.2" src="https://img.shields.io/badge/DeepSeek%20Harness-0.2-4d6bfe"></a>
-  <img alt="Node.js 22 及以上" src="https://img.shields.io/badge/node-%E2%89%A522-339933">
+  <a href="https://github.com/deepseek-ai/deepseek-harness"><img alt="DeepSeek Harness 0.2–0.4" src="https://img.shields.io/badge/DeepSeek%20Harness-0.2--0.4-4d6bfe"></a>
+  <img alt="Node.js 20 及以上" src="https://img.shields.io/badge/node-%E2%89%A520-339933">
 </p>
 
 # 鲸歌工坊
@@ -119,7 +119,7 @@ dsh plugin --profile web remove whalesong-studio
 
 ### 自己构建
 
-需要 Node.js 22+。
+需要 Node.js 20+（DeepSeek Harness 0.4 本身运行在 Node.js 24.22.3+ 或 26.13.1+ 上，桌面版已内置）。
 
 ```sh
 git clone https://github.com/xuhao1/whalesong-studio.git

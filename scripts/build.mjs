@@ -82,7 +82,7 @@ const hostOptions = {
   chunkNames: 'chunks/[name]-[hash]',
   format: 'esm',
   platform: 'node',
-  target: 'node22',
+  target: 'node20',
   sourcemap: dev ? 'inline' : false,
   minify: false,
   legalComments: 'none',

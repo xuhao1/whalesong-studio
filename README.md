@@ -8,8 +8,8 @@
 
 <p align="center">
   <a href="./LICENSE"><img alt="License: LGPL-3.0-or-later" src="https://img.shields.io/badge/license-LGPL--3.0--or--later-blue"></a>
-  <a href="https://github.com/deepseek-ai/deepseek-harness"><img alt="DeepSeek Harness 0.2" src="https://img.shields.io/badge/DeepSeek%20Harness-0.2-4d6bfe"></a>
-  <img alt="Node.js 22 or later" src="https://img.shields.io/badge/node-%E2%89%A522-339933">
+  <a href="https://github.com/deepseek-ai/deepseek-harness"><img alt="DeepSeek Harness 0.2–0.4" src="https://img.shields.io/badge/DeepSeek%20Harness-0.2--0.4-4d6bfe"></a>
+  <img alt="Node.js 20 or later" src="https://img.shields.io/badge/node-%E2%89%A520-339933">
 </p>
 
 # Whalesong Studio
@@ -119,7 +119,7 @@ A built checkout path or `github:xuhao1/whalesong-studio` works in place of the 
 
 ### Building it yourself
 
-Needs Node.js 22+.
+Needs Node.js 20+ (DeepSeek Harness 0.4 itself runs on Node.js 24.22.3+ or 26.13.1+, bundled in the Desktop app).
 
 ```sh
 git clone https://github.com/xuhao1/whalesong-studio.git

@@ -4,6 +4,25 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.1.10] - 2026-12-31
+
+### Fixed
+
+- **DeepSeek Harness 0.4.x (`0.4.0-rc.2`) compatibility** (#487). DSH 0.4 removed `Workspace.path` in favor of environment-backed directories (`workspaceRegistry.environments`), changed the subagent and tool-restriction APIs across 0.2.3–0.4.0, moved `MessageSourceMap` augmentation to `@deepseek-ai/dsh-llm/types`, and added explicit `isFullscreen` / `enterFullscreen` / `exitFullscreen` methods on `sidebarRight`. Whalesong Studio now adapts at runtime across DSH `0.2.0-rc.2` through `0.4.x`:
+  - **Workspace directory resolution** (`src/host/service.ts`): resolves directories through `workspaceRegistry.environments` (`mainDirectory` + environment resources) with fallback to `workspace.path`, fixing the immediate `The "path" argument must be of type string. Received undefined` crash on opening Whalesong Studio (`workspace.info`, `workspace.create`, `conversation.open`, and sealed-book discovery).
+  - **Live model route** (`src/host/service.ts`): reads `agent.model?.current?.()` before falling back to `agent.options` so mid-session model switches in DSH 0.4 carry over to Studio tasks.
+  - **Crew role agents and subagents** (`src/host/roles.ts`):
+    - Tool restriction (`restrictInheritedTools`) uses DSH 0.4's `tools.names(child).restrictable` (preserving deferred `AgentToolRegistry` tools such as `web_search` and `web_fetch` during `setup`), falls back to `getAll` / `getRegistration` / `schemas`, and excludes the reserved PTC `run_code` entry.
+    - Child session metadata (`buildChildMeta`) matches both DSH 0.2.x's 4-parameter `(parent, depth, isSeeded, preset)` and DSH 0.2.3+/0.4's 3-parameter `(parent, depth, preset)` without passing `false` as `agentPreset`.
+    - Delegated permission overrides (`applyDelegatedPolicy`) matches both DSH 0.2.x's 2-parameter `(session, overrides)` and DSH 0.3+/0.4's 3-parameter `(childCtx, session, overrides)`.
+    - Subagent activation (`buildActivationSpec`) sends flat `SubagentActivationSpec` on DSH 0.2.2+/0.3+/0.4+ and nested `request` on DSH 0.2.1–0.2.2-rc.1, awaits `applyChildComposition`, and drops removed `outputSchema` / `parentAgent` fields.
+    - Updated `MessageSourceMap` module augmentation to `@deepseek-ai/dsh-llm/types`.
+  - **Right-sidebar fullscreen toggle** (`src/client/index.tsx`): prefers `isFullscreen()` / `enterFullscreen()` / `exitFullscreen()` with fallback to `commandTarget()` / `toggleFullscreen()`.
+
+### Changed
+
+- **Broadened Node.js version support** (#488). Expanded `engines.node` from `>=22` to `>=20` and lowered the esbuild host target from `node22` to `node20` so Whalesong Studio supports Node.js 20, 22, 24, and 26+ (covering both older Node 20/22 setups and DSH 0.4's Node 24.22.3+ / 26.13.1+ runtime). Updated README and contributing badges/notes accordingly.
+
 ## [0.1.9] - 2026-12-28
 
 ### Changed
@@ -590,7 +609,8 @@ First release, for DeepSeek Harness 0.2.0-rc.2.
 - **Calls that fail in passing are made again.** The Harness retries a failed model request for its agent's turns and for nobody else: a call a plugin makes through the model seam used to end at the first busy server, rate limit or dropped stream. The Studio now runs the provider's own retry policy (from Settings → Models; five tries with a growing wait by default) for every call it makes, says so on the job's progress line while it waits, and counts every attempt in the usage ledger. A reply that completes with reasoning in it and no answer at all — which providers produce now and then, and which the adapters let through as a normal end — is treated the same way and asked for again, unchanged, up to three times; when a model spends its whole output allowance reasoning, that is said at once, with what to change. Failures of this kind are worded in the book's language.
 - **Agent surface.** Twenty-four `novel_*` tools covering everything the Studio's screens can do — including its settings (`novel_settings`), showing a screen to the author (`novel_show`) and the small hand edits (`novel_manage`) — a project digest in the prompt, working modes, the `/novel` command, five workflow skills, tool rows that open the Studio, a Studio tab that opens by itself when the showrunner starts working and follows what it shows, and a confirmation gate for writes in read-only sessions, for removing a book and for opening one to the local network.
 
-[Unreleased]: https://github.com/xuhao1/whalesong-studio/compare/v0.1.9...HEAD
+[Unreleased]: https://github.com/xuhao1/whalesong-studio/compare/v0.1.10...HEAD
+[0.1.10]: https://github.com/xuhao1/whalesong-studio/releases/tag/v0.1.10
 [0.1.9]: https://github.com/xuhao1/whalesong-studio/releases/tag/v0.1.9
 [0.1.8]: https://github.com/xuhao1/whalesong-studio/releases/tag/v0.1.8
 [0.1.7]: https://github.com/xuhao1/whalesong-studio/releases/tag/v0.1.7

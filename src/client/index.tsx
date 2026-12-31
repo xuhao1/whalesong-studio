@@ -51,7 +51,11 @@ interface ClientContext {
     mounted?: { getSnapshot(): string | undefined; subscribe(listener: () => void): () => void }
     /** Open a page in the column of one conversation, on screen or not. */
     openTabIn?(sessionId: string, kind: string, options?: { params?: unknown }): void
-    /** The sidebar's own full-screen switch, as its keyboard command uses it; absent on a Harness that has none. */
+    /** Full-screen switch on DSH 0.4+ (`ISidebarRight`). */
+    isFullscreen?(): boolean
+    enterFullscreen?(): void
+    exitFullscreen?(): void
+    /** The sidebar's own full-screen switch on earlier Harness releases; absent on a Harness that has none. */
     commandTarget?(): unknown
     toggleFullscreen?(target: unknown): void
   }
@@ -296,15 +300,21 @@ export function apply(ctx: ClientContext): void {
 
   // ── the per-session tab ──
   // Full screen is the sidebar's own: the Studio only offers its switch where the author is looking.
+  const hasDirectFullscreen = typeof ctx.sidebarRight.isFullscreen === 'function' && typeof ctx.sidebarRight.enterFullscreen === 'function' && typeof ctx.sidebarRight.exitFullscreen === 'function'
   const toggleFullscreen = (): void => {
     try {
+      if (hasDirectFullscreen) {
+        if (ctx.sidebarRight.isFullscreen!()) ctx.sidebarRight.exitFullscreen!()
+        else ctx.sidebarRight.enterFullscreen!()
+        return
+      }
       const target = ctx.sidebarRight.commandTarget?.()
       if (target !== undefined) ctx.sidebarRight.toggleFullscreen?.(target)
     } catch {
       // The sidebar's own button still works.
     }
   }
-  const canFullscreen = typeof ctx.sidebarRight.commandTarget === 'function' && typeof ctx.sidebarRight.toggleFullscreen === 'function'
+  const canFullscreen = hasDirectFullscreen || (typeof ctx.sidebarRight.commandTarget === 'function' && typeof ctx.sidebarRight.toggleFullscreen === 'function')
   function StudioTab(props: TabProps) {
     const locale = useSyncExternalStore(subscribeLocale, getLocale)
     // Which conversations have the Studio beside them: what the follower below goes by.

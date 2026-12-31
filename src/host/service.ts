@@ -78,6 +78,38 @@ const HELP_PACKAGES: readonly Pick<HelpPackage, 'id' | 'package'>[] = [
   { id: 'codex', package: '@deepseek-ai/dsh-subagent-codex' },
 ]
 
+/** Directory paths of one Harness workspace across DSH 0.2–0.3 (`workspace.path`) and 0.4+ (`workspaceRegistry.environments`). */
+export function workspaceDirs(registry: unknown, workspace: unknown): string[] {
+  const direct = (workspace as { path?: unknown } | undefined)?.path
+  if (typeof direct === 'string' && direct.length > 0) return [direct]
+  const envId = (workspace as { defaultEnvironmentId?: unknown } | undefined)?.defaultEnvironmentId
+  const environments = (registry as { environments?: {
+    get?(id: unknown): { resources?: readonly { kind?: unknown; path?: unknown }[] } | undefined
+    mainDirectory?(id: unknown): string
+  } } | undefined)?.environments
+  if (typeof envId !== 'string' || envId.length === 0 || environments === undefined) return []
+  const dirs: string[] = []
+  const add = (candidate: unknown): void => {
+    if (typeof candidate === 'string' && candidate.length > 0 && !dirs.includes(candidate)) dirs.push(candidate)
+  }
+  if (typeof environments.mainDirectory === 'function') {
+    try { add(environments.mainDirectory(envId)) } catch { /* unknown or empty environment */ }
+  }
+  if (typeof environments.get === 'function') {
+    try {
+      for (const resource of environments.get(envId)?.resources ?? []) {
+        if (resource.kind === 'dir') add(resource.path)
+      }
+    } catch { /* ignore */ }
+  }
+  return dirs
+}
+
+/** Main directory of one Harness workspace (first directory of its default environment in DSH 0.4+, or `workspace.path` earlier). */
+export function workspacePath(registry: unknown, workspace: unknown): string | undefined {
+  return workspaceDirs(registry, workspace)[0]
+}
+
 export class NovelService extends Service {
   readonly core: NovelCore
   readonly sessions = new SessionStateStore()
@@ -191,8 +223,11 @@ export class NovelService extends Service {
   /** Roots of the sealed books in the workspaces DSH knows. */
   private async sealedBooks(): Promise<string[]> {
     const roots: string[] = []
-    for (const workspace of this.ctx.get('workspaceRegistry')?.list() ?? []) {
-      for (const book of await this.safeDiscover(workspace.path)) if (await readStub(book.root) !== undefined) roots.push(book.root)
+    const registry = this.ctx.get('workspaceRegistry')
+    for (const workspace of registry?.list() ?? []) {
+      for (const dir of workspaceDirs(registry, workspace)) {
+        for (const book of await this.safeDiscover(dir)) if (await readStub(book.root) !== undefined) roots.push(book.root)
+      }
     }
     return [...new Set(roots)]
   }
@@ -443,9 +478,20 @@ export class NovelService extends Service {
     const seen = new Set<string>()
     if (registry !== undefined) {
       for (const workspace of registry.list()) {
-        if (seen.has(workspace.path)) continue
-        seen.add(workspace.path)
-        rows.push({ id: workspace.id, title: workspace.title, path: workspace.path, projects: await this.safeDiscover(workspace.path) })
+        const dirs = workspaceDirs(registry, workspace)
+        const main = dirs[0]
+        if (main === undefined || seen.has(main)) continue
+        seen.add(main)
+        const projects: WorkspaceInfo['projects'] = []
+        const seenBooks = new Set<string>()
+        for (const dir of dirs) {
+          for (const book of await this.safeDiscover(dir)) {
+            if (seenBooks.has(book.root)) continue
+            seenBooks.add(book.root)
+            projects.push(dir === main ? book : { ...book, relative: displayPath(main, book.root) })
+          }
+        }
+        rows.push({ id: workspace.id, title: workspace.title, path: main, projects })
       }
     }
     const fallback = this.ctx.get('sandboxPolicy')?.workspaceRoot
@@ -457,7 +503,8 @@ export class NovelService extends Service {
 
   /** The folder new workspaces go into: next to the ones the Harness already has. */
   workspaceHome(): string {
-    const paths = this.ctx.get('workspaceRegistry')?.list().map(workspace => workspace.path) ?? []
+    const registry = this.ctx.get('workspaceRegistry')
+    const paths = (registry?.list() ?? []).map(workspace => workspacePath(registry, workspace)).filter((path): path is string => path !== undefined)
     // Beside the Harness's own default workspace when there is one, else beside whatever is registered first.
     const anchor = paths.find(path => basename(path) === 'default-workspace') ?? paths.find(path => basename(dirname(path)) === 'deepseek-harness') ?? paths.at(-1)
     return anchor !== undefined ? dirname(anchor) : join(homedir(), 'Documents', 'deepseek-harness')
@@ -491,7 +538,8 @@ export class NovelService extends Service {
       await mkdir(target, { recursive: true })
     }
     const workspace = await registry.create(target)
-    return { id: workspace.id, title: workspace.title, path: workspace.path, projects: await this.safeDiscover(workspace.path) }
+    const path = workspacePath(registry, workspace) ?? target
+    return { id: workspace.id, title: workspace.title, path, projects: await this.safeDiscover(path) }
   }
 
   private async safeDiscover(path: string): Promise<WorkspaceInfo['projects']> {
@@ -804,9 +852,12 @@ export class NovelService extends Service {
     // The registered workspace the book lies in: the conversation is listed there, beside the others about its books.
     const home = root ?? (target.workspace !== undefined ? resolve(target.workspace) : undefined)
     if (home === undefined) return undefined
-    const workspaces = this.ctx.get('workspaceRegistry')?.list() ?? []
+    const registry = this.ctx.get('workspaceRegistry')
+    const workspaces = registry?.list() ?? []
     const inside = (path: string): boolean => home === path || home.startsWith(path.endsWith(sep) ? path : path + sep)
-    const workspace = workspaces.filter(candidate => inside(candidate.path)).sort((left, right) => right.path.length - left.path.length)[0]
+    const workspace = workspaces
+      .flatMap(candidate => workspaceDirs(registry, candidate).filter(inside).map(dir => ({ workspace: candidate, length: dir.length })))
+      .sort((left, right) => right.length - left.length)[0]?.workspace
     const made = await controller.create({ ...(workspace !== undefined ? { workspaceId: workspace.id } : { cwd: root !== undefined ? dirname(root) : home }), agentPreset: CREW_PRESET })
     const sessionId = made.sessionId as string
     if (root !== undefined) await this.bind(sessionId, { project: root }, 'author')
@@ -927,7 +978,11 @@ export class NovelService extends Service {
   }
 
   routeOf(agent: Agent): ModelRoute | undefined {
-    const { provider, model, reasoningEffort } = agent.options
+    // DSH 0.4+ tracks live model switches on `agent.model.current()`; fall back to `agent.options` on earlier releases.
+    const current = (agent as { model?: { current?(): { provider?: string; model?: string; reasoningEffort?: string } | undefined } }).model?.current?.()
+    const provider = current?.provider ?? agent.options.provider
+    const model = current?.model ?? agent.options.model
+    const reasoningEffort = current !== undefined ? current.reasoningEffort : agent.options.reasoningEffort
     if (provider === undefined || model === undefined) return undefined
     return { provider, model, ...(reasoningEffort !== undefined ? { reasoningEffort } : {}) }
   }
