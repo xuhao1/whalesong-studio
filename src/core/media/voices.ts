@@ -177,6 +177,7 @@ export function stockVoices(provider: TtsProviderKind, model?: string): VoiceInf
   if (provider === 'qwen-realtime') return QWEN_REALTIME
   if (provider === 'dashscope') return QWEN_TTS
   if (provider === 'openai') return OPENAI
+  if (provider === 'gemini') return GEMINI
   if (provider === 'openrouter') {
     if (model === undefined || /gemini/i.test(model)) return GEMINI
     if (/(^|\/)gpt-|(^|\/)tts-1/i.test(model)) return OPENAI
@@ -189,7 +190,7 @@ export function stockVoices(provider: TtsProviderKind, model?: string): VoiceInf
  * narrator speaks until the settings give them a voice. Casting keeps
  * characters off it, so nobody in the story sounds like the one telling it.
  */
-const PROVIDER_DEFAULT: Partial<Record<TtsProviderKind, string>> = { dashscope: 'Cherry', openai: 'alloy' }
+const PROVIDER_DEFAULT: Partial<Record<TtsProviderKind, string>> = { dashscope: 'Cherry', openai: 'alloy', gemini: 'Kore' }
 
 export function providerDefaultVoice(provider: TtsProviderKind): string | undefined {
   return PROVIDER_DEFAULT[provider]

@@ -10,8 +10,11 @@ import type { NovelCore, ProjectRuntime, TaskContext } from '../core/core'
 import type { JobContext } from '../core/jobs'
 import { stockVoices } from '../core/media/voices'
 import {
-  audition, buildAudioScript, clearAudioScript, designCharacterVoice, exportChapterAudio, playable, previewVoices, removeAudioLine, reshapeAudioScript, soundPlan, synthesizeChapter, updateAudioLine,
+  audibleScript, audition, buildAudioScript, clearAudioScript, designCharacterVoice, exportChapterAudio, playable, previewVoices, removeAudioLine, reshapeAudioScript, soundPlan, synthesizeChapter, updateAudioLine,
 } from '../core/pipelines/audio'
+import { speechStatus } from '../core/speech/runtime.mjs'
+import { previewLineSpeech, saveLineDelivery, generateLineSpeech, preflightChapterSpeech, generateChapterSpeech, listLineTakes, selectLineTake } from '../core/speech/studio.mjs'
+import { previewAudition, nativeAudition } from '../core/speech/audition.mjs'
 import { addCue, renderSound, updateCue } from '../core/pipelines/sound'
 import { soundSetup } from '../core/media/sound'
 import { acceptSuggestion, dismissSuggestion, expandCharacter, expandWorld, extractStyle, styleSample, writeLife, deriveTies, tidyWorld } from '../core/pipelines/bible'
@@ -33,7 +36,7 @@ import { adjustPicture, deriveArtDirection, deriveLook, deriveScenes, deriveVisu
 import { analyzeBook, importManuscript, readBookFile, importLine, rereadBook } from '../core/pipelines/import'
 import { applyOutlineOps, type OutlineOp } from '../core/pipelines/outline'
 import {
-  ensurePortrait, novelizePlay, paintPlayScene, playTurn, rewindPlay, setPlayOutcome, startPlay, voicePlayLine,
+  audiblePlaySession, ensurePortrait, novelizePlay, paintPlayScene, playTurn, previewPlaySpeech, rewindPlay, setPlayOutcome, startPlay, voicePlayLine,
 } from '../core/pipelines/play'
 import { buildFoundation, derivedPlan, deriveBeats, deriveChapters, deriveToLook, planOfText, settleDerivedPlan, takeDerivedPlan, touchBeats, whatIf } from '../core/pipelines/plot'
 import { clearReview, listReviews, noteIssue, recheckIssues, resolveIssue, reviewChapter } from '../core/pipelines/review'
@@ -115,6 +118,8 @@ export function createHandlers(service: NovelService): Handlers {
   const open = async (root: unknown): Promise<ProjectRuntime> => await core.runtime(requireString(root, 'root'))
   /** The speech settings as they hold for a book: its own where it has them. */
   const ttsOf = async (root: unknown): Promise<NovelSettings['tts']> => (await core.settingsOf(await open(root))).tts
+  const audibleView = async (root: string, script: import('../shared/types').AudioScript): Promise<import('../shared/types').AudioScript> => { const runtime = await open(root); await core.ensureNativeSpeech(runtime); return playable(await audibleScript(core, runtime, script, undefined, { viewOnly: true }), (await core.settingsOf(runtime)).tts) }
+
 
   /**
    * The author's own task. Started in the Studio beside a conversation, it is
@@ -1467,6 +1472,18 @@ export function createHandlers(service: NovelService): Handlers {
       return { ok: true, released }
     },
 
+    // ── explicit native speech: all callers pass the existing authorized open gate ──
+    'speech.status': async ({ root, checkCredentials }) => await speechStatus(core, root ? await open(root) : undefined, { checkCredentials }),
+    'audio.previewSpeech': async params => await previewLineSpeech(core, await open(params.root), params),
+    'audio.saveDelivery': async params => await saveLineDelivery(core, await open(params.root), params),
+    'audio.preflightSpeech': async params => await preflightChapterSpeech(core, await open(params.root), params),
+    'audio.takes': async params => await listLineTakes(core, await open(params.root), params),
+    'audio.selectTake': async params => { const script = await selectLineTake(core, await open(params.root), params); if (!script) throw new ProjectError('novel/not-found', 'audio script no longer exists'); return await audibleView(params.root, script) },
+    'audio.generateRecording': async params => { const runtime = await open(params.root); return job(runtime, 'audio', 'generate recording', params.line, async task => await generateLineSpeech(core, runtime, params, task.signal)) },
+    'audio.generateChapter': async params => { const runtime = await open(params.root); return job(runtime, 'audio', 'native speech queue', params.chapter, async task => await generateChapterSpeech(core, runtime, params, task)) },
+    'voice.previewSpeech': async params => await previewAudition(core, await open(params.root), params),
+    'play.previewSpeech': async ({ root, id, turn, line }) => await previewPlaySpeech(core, await open(root), { session: id, turn, line }),
+
     // ── audio drama ──
     'audio.script': async ({ root, chapter }) => {
       const { project } = await open(root)
@@ -1480,7 +1497,7 @@ export function createHandlers(service: NovelService): Handlers {
       const sound = soundSetup(settings)
       return {
         // Handed over as it will play: lines left unspoken say so.
-        ...(script !== undefined ? { script: playable(script, settings.tts) } : {}),
+        ...(script !== undefined ? { script: await audibleView(root, script) } : {}),
         stale,
         ...(cast !== undefined ? { cast } : {}),
         ...(sound !== undefined ? { sound: { model: sound.model, shared: sound.shared, beds: soundPlan(settings).beds } } : {}),
@@ -1497,26 +1514,28 @@ export function createHandlers(service: NovelService): Handlers {
       const runtime = await open(root)
       return job(runtime, 'audio', 'synthesize', chapter, async task => await synthesizeChapter(core, runtime, { chapter, ...(lines !== undefined ? { lines } : {}), ...(force !== undefined ? { force } : {}) }, task))
     },
-    'audio.updateLine': async ({ root, chapter, line, patch }) => playable(await updateAudioLine(await open(root), chapter, line, patch), await ttsOf(root)),
+    'audio.updateLine': async ({ root, chapter, line, patch }) => await audibleView(root, await updateAudioLine(await open(root), chapter, line, patch)),
     'audio.removeLine': async ({ root, chapter, line }) => {
       const result = await removeAudioLine(await open(root), requireString(chapter, 'chapter'), requireString(line, 'line'))
-      return { script: playable(result.script, await ttsOf(root)), panels: result.panels }
+      return { script: await audibleView(root, result.script), panels: result.panels }
     },
     'audio.clear': async ({ root, chapter }) => ({ removed: (await clearAudioScript(await open(root), requireString(chapter, 'chapter'))).removed }),
     'audio.reshape': async ({ root, chapter }) => {
       const result = await reshapeAudioScript(await open(root), chapter)
-      return { ...result, script: playable(result.script, await ttsOf(root)) }
+      return { ...result, script: await audibleView(root, result.script) }
     },
     'audio.sound': async ({ root, chapter, cues, kinds, force }) => {
       const runtime = await open(root)
       return job(runtime, 'audio', 'sound', chapter, async task => await renderSound(core, runtime, { chapter, ...(cues !== undefined ? { cues } : {}), ...(kinds !== undefined ? { kinds } : {}), ...(force !== undefined ? { force } : {}) }, task))
     },
-    'audio.updateCue': async ({ root, chapter, cue, patch, remove, dropClip }) => playable(await updateCue(await open(root), { chapter, cue, ...(patch !== undefined ? { patch } : {}), ...(remove !== undefined ? { remove } : {}), ...(dropClip !== undefined ? { dropClip } : {}) }), await ttsOf(root)),
-    'audio.addCue': async ({ root, chapter, at, kind, caption, prompt, ambience, intensity }) => playable((await addCue(await open(root), { chapter, at, kind, ...(caption !== undefined ? { caption } : {}), ...(prompt !== undefined ? { prompt } : {}), ...(ambience !== undefined ? { ambience } : {}), ...(intensity !== undefined ? { intensity } : {}) })).script, await ttsOf(root)),
-    'audio.export': async ({ root, chapter }) => await exportChapterAudio(await open(root), chapter, await ttsOf(root)),
-    'voice.audition': async ({ root, voice, character, text, direction }) => {
+    'audio.updateCue': async ({ root, chapter, cue, patch, remove, dropClip }) => await audibleView(root, await updateCue(await open(root), { chapter, cue, ...(patch !== undefined ? { patch } : {}), ...(remove !== undefined ? { remove } : {}), ...(dropClip !== undefined ? { dropClip } : {}) })),
+    'audio.addCue': async ({ root, chapter, at, kind, caption, prompt, ambience, intensity }) => await audibleView(root, (await addCue(await open(root), { chapter, at, kind, ...(caption !== undefined ? { caption } : {}), ...(prompt !== undefined ? { prompt } : {}), ...(ambience !== undefined ? { ambience } : {}), ...(intensity !== undefined ? { intensity } : {}) })).script),
+    'audio.export': async ({ root, chapter }) => await exportChapterAudio(await open(root), chapter, await ttsOf(root), core),
+    'voice.audition': async ({ root, voice, character, text, direction, intentId, expectedRevision, expectedRecipeKey, mode }) => {
       const runtime = await open(root)
       const sample = requireString(text, 'text')
+      const native = await core.ensureNativeSpeech(runtime)
+      if (native?.operations && (await core.settingsOf(runtime)).tts.provider === 'gemini') return job(runtime, 'audio', 'voice audition', character, async task => await nativeAudition(core, runtime, { voice, character, text: sample, direction, intentId, expectedRevision, expectedRecipeKey, mode }, task))
       return job(runtime, 'audio', 'audition', typeof character === 'string' && character.length > 0 ? character : undefined, async task => await audition(core, runtime, {
         text: sample,
         ...(voice !== undefined && voice.length > 0 ? { voice } : {}),
@@ -1588,9 +1607,10 @@ export function createHandlers(service: NovelService): Handlers {
       })),
     }),
     'play.get': async ({ root, id }) => {
-      const session = await (await open(root)).project.playSession(id)
+      const runtime = await open(root)
+      const session = await runtime.project.playSession(id)
       if (session === undefined) throw new ProjectError('novel/not-found', `no interlude "${id}"`)
-      return session
+      return await audiblePlaySession(core, runtime, session, { viewOnly: true })
     },
     'play.start': async ({ root, ...params }, signal) => await startPlay(core, await open(root), params, { origin: 'user', signal }),
     'play.turn': async ({ root, id, kind, text }, signal) => await playTurn(core, await open(root), { session: id, text, ...(kind !== undefined ? { kind } : {}) }, { origin: 'user', signal }),
@@ -1600,7 +1620,7 @@ export function createHandlers(service: NovelService): Handlers {
       await (await open(root)).project.deletePlaySession(id)
       return { ok: true }
     },
-    'play.voice': async ({ root, id, turn, line }, signal) => await voicePlayLine(core, await open(root), { session: id, turn, line }, { origin: 'user', signal }),
+    'play.voice': async ({ root, id, turn, line, intentId, expectedRevision, expectedRecipeKey }, signal) => await voicePlayLine(core, await open(root), { session: id, turn, line, intentId, expectedRevision, expectedRecipeKey }, { origin: 'user', signal }),
     'play.scene': async ({ root, id, turn }, signal) => await paintPlayScene(core, await open(root), { session: id, turn }, { origin: 'user', signal }),
     'play.portrait': async ({ root, character }, signal) => await ensurePortrait(core, await open(root), character, { origin: 'user', signal }),
     'play.novelize': async ({ root, id, title, as, choice }) => {
@@ -1657,7 +1677,7 @@ export function createHandlers(service: NovelService): Handlers {
     'reader.album': async ({ root, line }) => await readAlbum(await open(root), { all: true, ...(line !== undefined ? { line } : {}) }),
     'reader.sides': async ({ root, id }) => {
       const runtime = await open(root)
-      const play = typeof id === 'string' && id.length > 0 ? await readSide(runtime, id) : undefined
+      const play = typeof id === 'string' && id.length > 0 ? await readSide(runtime, id, core) : undefined
       return { sides: await listSides(runtime), ...(play !== undefined ? { play } : {}) }
     },
     'site.publish': async ({ root, out, chapters, upto, listen, watch, album, sides, video, lines, defaults, press, jpeg, sealedOk }) => {

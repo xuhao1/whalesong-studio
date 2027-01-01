@@ -16,6 +16,7 @@ import { useState, type ReactNode, type RefObject } from 'react'
 import { alignScript, blocksOf } from '../../shared/reader'
 import type { AudioCue, AudioLine } from '../../shared/types'
 import { Icon } from '../icons'
+import { speechAudio } from '../native/audio'
 import type { LinePlayer, PlayerState } from '../stage/player'
 import { cueCaption, formatDuration, opensLarge, PictureZoom, usePictureSize, type Translate } from './parts'
 
@@ -118,7 +119,7 @@ export function ScriptPage({ t, lines, cues, state, player, pace, figures, media
                   )
                 })}
                 <div className="nv-line-row">
-                  <button type="button" className="nv-line-play" disabled={skipped} onClick={() => { if (current && state.status === 'playing') player.pause(); else player.play(index) }} title={skipped ? t('这一行不念', 'This line is not spoken') : t('从这一句开始听', 'Listen from this line')} aria-label={t('从这一句开始听', 'Listen from this line')}>
+                  <button type="button" className="nv-line-play" disabled={skipped} onClick={() => { speechAudio.stop(); if (current && state.status === 'playing') player.pause(); else player.play(index) }} title={skipped ? t('这一行不念', 'This line is not spoken') : t('从这一句开始听', 'Listen from this line')} aria-label={t('从这一句开始听', 'Listen from this line')}>
                     <Icon name={current && state.status === 'playing' ? 'pause' : 'play'} size={12} />
                   </button>
                   <div className="nv-line-body">

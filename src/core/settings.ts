@@ -10,6 +10,7 @@ import { dirname, join, resolve } from 'node:path'
 import type { NovelSettings } from '../shared/types'
 import { KeyedMutex } from './util/async'
 import { readJson, writeJson } from './util/fs'
+import { validateDeliverySpec } from './speech/recipe.mjs'
 
 /**
  * Which round of defaults a settings file has been brought up to. A file from
@@ -58,6 +59,7 @@ export function mergeSettings(base: NovelSettings, patch: DeepPartial<NovelSetti
       for (const [field, fieldValue] of Object.entries(value as Record<string, unknown>)) {
         if (fieldValue === undefined) continue
         if (fieldValue === null || fieldValue === '') delete section[field]
+        else if (key === 'tts' && field === 'nativeCloud' && typeof fieldValue === 'object' && !Array.isArray(fieldValue)) section[field] = { ...(section[field] as object | undefined), ...fieldValue }
         else section[field] = fieldValue
       }
       next[key] = section
@@ -150,6 +152,15 @@ export class SettingsStore {
   async update(patch: DeepPartial<NovelSettings>): Promise<NovelSettings> {
     return await this.mutex.run('settings', async () => {
       const next = mergeSettings(await this.get(), patch, this.defaults)
+      if (next.tts.nativeCloud !== undefined) {
+        const value = next.tts.nativeCloud
+        if (Object.keys(value).some(key => !['enabled', 'projectId', 'location', 'model', 'rpm'].includes(key))) throw new TypeError('Native Cloud credentials belong in ADC, not settings')
+        if (typeof value.enabled !== 'boolean' || value.enabled && !/^(?:[a-z][a-z0-9-]{4,28}[a-z0-9]|[1-9][0-9]{5,19})$/.test(value.projectId)) throw new TypeError('Invalid native Cloud project')
+        if (value.location !== undefined && value.location !== 'global' || value.model !== undefined && value.model !== 'gemini-3.8-flash-tts' || value.rpm !== undefined && (!Number.isInteger(value.rpm) || value.rpm < 1 || value.rpm > 8)) throw new TypeError('Unverified native Cloud schema or invalid RPM')
+      }
+      for (const spec of [next.tts.delivery, next.tts.narratorDelivery]) if (spec !== undefined) validateDeliverySpec(spec)
+      const pitch = next.tts.narratorPitchSemitones
+      if (pitch !== undefined && (!Number.isFinite(pitch) || pitch < -4 || pitch > 2 || !Number.isInteger(pitch * 2))) throw new TypeError('Pitch must be -4 to +2 semitones in half steps')
       await writeJson(this.file, next)
       this.current = next
       for (const listener of [...this.listeners]) listener()

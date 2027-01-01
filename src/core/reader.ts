@@ -16,9 +16,9 @@
  */
 import type { ChapterFigure } from '../shared/reader'
 import type { NovelCore, ProjectRuntime } from './core'
-import { playable } from './pipelines/audio'
+import { audibleScript, playable } from './pipelines/audio'
 import { ProjectError } from './project'
-import { playTurn, rewindPlay, startPlay } from './pipelines/play'
+import { audiblePlaySession, playTurn, rewindPlay, startPlay } from './pipelines/play'
 import { chapterVideo, chapterVideoWithSubtitles } from './pipelines/video'
 import { albumCounts, albumEmpty, cutAlbum, type Album, type AlbumCounts, type AlbumEntry, type AlbumEvent, type AlbumPerson } from '../shared/album'
 import type { ReaderLine } from '../shared/reader'
@@ -148,7 +148,7 @@ export async function bookAnswer(core: NovelCore, runtime: ProjectRuntime, mode:
   }
   if (section === 'chapters' && rest.length === 2) {
     if (reading) {
-      const chapter = await readChapter(runtime, rest[1]!, (await core.settingsOf(runtime)).tts)
+      const chapter = await readChapter(runtime, rest[1]!, (await core.settingsOf(runtime)).tts, core)
       if (chapter === undefined) throw new ReaderRefused(404, 'not found')
       return chapter
     }
@@ -164,7 +164,7 @@ export async function bookAnswer(core: NovelCore, runtime: ProjectRuntime, mode:
   // Side stories — interludes the author kept — are finished text: a reader's to read, whoever they are.
   if (section === 'sides' && reading) {
     if (rest.length === 1) return { sides: await listSides(runtime) }
-    const side = rest.length === 2 ? await readSide(runtime, rest[1]!) : undefined
+    const side = rest.length === 2 ? await readSide(runtime, rest[1]!, core) : undefined
     if (side === undefined) throw new ReaderRefused(404, 'not found')
     return { play: side }
   }
@@ -188,21 +188,21 @@ export async function bookAnswer(core: NovelCore, runtime: ProjectRuntime, mode:
         ...(text('location') !== undefined ? { location: text('location')! } : {}),
         ...(text('tone') !== undefined ? { tone: text('tone')! } : {}),
       }, task)
-      return { play: sharedPlay(session) }
+      return { play: sharedPlay(await audiblePlaySession(core, runtime, session, { viewOnly: true })) }
     }
     const playId = rest[1]
     if (playId === undefined || !/^[\w-]{1,80}$/.test(playId)) throw new ReaderRefused(404, 'not found')
     if (rest.length === 2 && reading) {
       const session = await runtime.project.playSession(playId)
       if (session === undefined) throw new ReaderRefused(404, 'not found')
-      return { play: sharedPlay(session) }
+      return { play: sharedPlay(await audiblePlaySession(core, runtime, session, { viewOnly: true })) }
     }
     if (rest.length === 3 && method === 'POST' && rest[2] === 'turns') {
       const kind = body.kind === 'do' || body.kind === 'choice' || body.kind === 'direct' ? body.kind : 'say'
       const result = await playTurn(core, runtime, { session: playId, kind, text: typeof body.text === 'string' ? body.text.slice(0, 4000) : '' }, task)
-      return { play: sharedPlay(result.session) }
+      return { play: sharedPlay(await audiblePlaySession(core, runtime, result.session, { viewOnly: true })) }
     }
-    if (rest.length === 3 && method === 'POST' && rest[2] === 'rewind') return { play: sharedPlay(await rewindPlay(runtime, playId)) }
+    if (rest.length === 3 && method === 'POST' && rest[2] === 'rewind') return { play: sharedPlay(await audiblePlaySession(core, runtime, await rewindPlay(runtime, playId), { viewOnly: true })) }
   }
   throw new ReaderRefused(reading ? 404 : 405, 'not found')
 }
@@ -319,7 +319,7 @@ export async function savePosition(runtime: ProjectRuntime, chapter: unknown, by
 }
 
 /** A chapter for the reader: its text, its audio script and its storyboard, without anything only the author needs. */
-export async function readChapter(runtime: ProjectRuntime, id: string, tts: Pick<TtsSettings, 'speechTags'>): Promise<SharedChapterData | undefined> {
+export async function readChapter(runtime: ProjectRuntime, id: string, tts: Pick<TtsSettings, 'speechTags'>, core?: NovelCore, strictAudio = false): Promise<SharedChapterData | undefined> {
   const { project } = runtime
   if (!/^[\w-]{1,80}$/.test(id)) return undefined
   const located = await project.findChapter(id)
@@ -328,7 +328,8 @@ export async function readChapter(runtime: ProjectRuntime, id: string, tts: Pick
   if (text.trim().length === 0) return undefined
   const stored = await project.audioScript(id)
   // As it will play: lines left unspoken say so.
-  const script = stored !== undefined ? playable(stored, tts) : undefined
+  if (core) await core.ensureNativeSpeech(runtime)
+  const script: import('../shared/types').AudioScript | undefined = stored !== undefined ? playable(core ? await audibleScript(core, runtime, stored, undefined, { viewOnly: !strictAudio }) : stored, tts) : undefined
   const board = await project.comicBoard(id)
   const video = await chapterVideoWithSubtitles(runtime, id)
   const figures = await project.chapterFigures(id, text)
@@ -572,10 +573,11 @@ export async function listSides(runtime: ProjectRuntime): Promise<SharedSide[]> 
  * choices that were offered are of the playing, not of the reading.
  * @returns undefined when no interlude of that id was kept as a side story.
  */
-export async function readSide(runtime: ProjectRuntime, id: string): Promise<Pick<PlaySession, 'id' | 'title' | 'situation' | 'location' | 'turns'> | undefined> {
+export async function readSide(runtime: ProjectRuntime, id: string, core?: NovelCore, strictAudio = false): Promise<Pick<PlaySession, 'id' | 'title' | 'situation' | 'location' | 'turns'> | undefined> {
   if (!/^[\w-]{1,80}$/.test(id)) return undefined
-  const session = await runtime.project.playSession(id)
-  if (session === undefined || session.outcome !== 'side-story') return undefined
+  const stored = await runtime.project.playSession(id)
+  if (stored === undefined || stored.outcome !== 'side-story') return undefined
+  const session = core ? await audiblePlaySession(core, runtime, stored, { viewOnly: !strictAudio }) : stored
   return {
     id: session.id,
     title: session.title,
@@ -585,6 +587,7 @@ export async function readSide(runtime: ProjectRuntime, id: string): Promise<Pic
       id: turn.id,
       ...(turn.input !== undefined ? { input: turn.input } : {}),
       ...(turn.narration !== undefined ? { narration: turn.narration } : {}),
+      ...(turn.narrationAudio !== undefined ? { narrationAudio: turn.narrationAudio } : {}),
       lines: turn.lines.map(line => ({ speaker: line.speaker, text: line.text, ...(line.action !== undefined ? { action: line.action } : {}), ...(line.audio !== undefined ? { audio: line.audio } : {}) })),
       // What could have been chosen is not what happened.
       choices: [],
@@ -600,6 +603,7 @@ export function sideMedia(side: Pick<PlaySession, 'turns'>): string[] {
   const paths: string[] = []
   for (const turn of side.turns) {
     if (turn.scene?.background !== undefined) paths.push(turn.scene.background)
+    if (turn.narrationAudio !== undefined) paths.push(turn.narrationAudio)
     for (const line of turn.lines) if (line.audio !== undefined) paths.push(line.audio)
   }
   return paths
@@ -612,7 +616,18 @@ export function sharedPlay(session: PlaySession): SharedPlay {
     title: session.title,
     cast: session.cast,
     situation: session.situation,
-    turns: session.turns,
+    turns: session.turns.map(turn => ({
+      id: turn.id, ...(turn.input !== undefined ? { input: turn.input } : {}),
+      ...(turn.narration !== undefined ? { narration: turn.narration } : {}),
+      ...(turn.narrationAudio !== undefined ? { narrationAudio: turn.narrationAudio } : {}),
+      lines: turn.lines.map(line => ({ speaker: line.speaker, text: line.text,
+        ...(line.character !== undefined ? { character: line.character } : {}),
+        ...(line.emotion !== undefined ? { emotion: line.emotion } : {}),
+        ...(line.action !== undefined ? { action: line.action } : {}),
+        ...(line.audio !== undefined ? { audio: line.audio } : {}) })),
+      choices: turn.choices, ...(turn.scene !== undefined ? { scene: turn.scene } : {}),
+      ...(turn.ended !== undefined ? { ended: turn.ended } : {}), createdAt: turn.createdAt,
+    })),
     updatedAt: session.updatedAt,
     ...(session.player !== undefined ? { player: session.player } : {}),
     ...(session.location !== undefined ? { location: session.location } : {}),
