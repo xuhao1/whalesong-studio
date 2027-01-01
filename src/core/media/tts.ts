@@ -23,6 +23,12 @@ import { errorMessage } from '../util/async'
 import { download, postForBytes, postJson, ProviderError, requireKey, trimBase, type KeySource } from './http'
 import { concatAudio, encodeWav, parseWav, pcmFromBytes, type PcmAudio } from './wav'
 
+const pronunciationBeforeSend = Symbol.for('whalesong.pronunciation.before-send')
+async function checkPronunciationBeforeSend(request: object): Promise<void> {
+  const check = (request as { [pronunciationBeforeSend]?: () => Promise<unknown> })[pronunciationBeforeSend]
+  if (check) await check()
+}
+
 export interface TtsRequest {
   text: string
   /** A voice id of the provider — or, for providers that take voices in words, a description of the voice. */
@@ -137,6 +143,7 @@ class DashScopeTts implements TtsProvider {
     const designed = request.voice !== undefined && DESIGNED_VOICE.test(request.voice)
     const model = designed ? (designedModel(this.settings)) : (this.settings.model ?? providerDefault('tts', 'dashscope').model)
     const followsInstructions = /instruct/.test(model)
+    await checkPronunciationBeforeSend(request)
     const reply = await postJson<DashScopeSpeech>(`${this.base()}/api/v1/services/aigc/multimodal-generation/generation`, {
       model,
       input: {
@@ -157,6 +164,7 @@ class DashScopeTts implements TtsProvider {
   async designVoice(request: VoiceDesignRequest): Promise<{ voice: string; preview?: PcmAudio }> {
     const apiKey = await requireKey(this.keys, { ref: this.settings.apiKeyRef, endpoint: this.base() }, 'Voice design')
     const name = (request.name ?? 'voice').replace(/[^A-Za-z0-9]/g, '').slice(0, 16) || 'voice'
+    await checkPronunciationBeforeSend(request)
     const reply = await postJson<{ output?: { voice?: string; preview_audio?: { data?: string } }; message?: string }>(
       `${this.base()}/api/v1/services/audio/tts/customization`,
       {
@@ -190,6 +198,7 @@ class OpenAiTts implements TtsProvider {
   async synthesize(request: TtsRequest): Promise<TtsResult> {
     const base = trimBase(this.settings.baseURL?.trim() || compatibleBase('openai'))
     const apiKey = await requireKey(this.keys, { ref: this.settings.apiKeyRef, endpoint: base }, 'Speech')
+    await checkPronunciationBeforeSend(request)
     const response = await fetch(`${base}/audio/speech`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
@@ -226,6 +235,7 @@ class OpenRouterTts implements TtsProvider {
     const openai = /(^|\/)gpt-[^/]*tts|(^|\/)tts-1/i.test(model)
     const gemini = /gemini[^/]*tts/i.test(model)
     const voice = request.voice ?? this.settings.narratorVoice
+    await checkPronunciationBeforeSend(request)
     const reply = await postForBytes(`${base}/audio/speech`, {
       model,
       input: steerable && gemini ? `${direction}:\n${request.text}` : request.text,
@@ -380,6 +390,7 @@ class QwenAudioGenTts implements TtsProvider {
     if (pieces.length === 0) throw new ProviderError('there is no text to speak')
     const segments: { audio: PcmAudio; gapSeconds: number }[] = []
     for (const piece of pieces) {
+      await checkPronunciationBeforeSend(request)
       const prompt = audioGenPrompt({
         text: piece,
         referenced: request.reference !== undefined,
@@ -396,6 +407,7 @@ class QwenAudioGenTts implements TtsProvider {
     const apiKey = await requireKey(this.keys, { ref: this.settings.apiKeyRef, endpoint: this.base() }, 'Speech')
     const seed = (parseInt(hashText(voice).slice(0, 7), 16) + (options.take ?? 0) * 7919) % 2_000_000_000
     const prompt = reelPrompt({ voice, referenced: options.reference !== undefined, ...(options.language !== undefined ? { language: options.language } : {}) })
+    await checkPronunciationBeforeSend(options)
     return await this.generate(apiKey, prompt, options.reference, seed, options.signal)
   }
 
@@ -403,6 +415,7 @@ class QwenAudioGenTts implements TtsProvider {
     const apiKey = await requireKey(this.keys, { ref: this.settings.apiKeyRef, endpoint: this.base() }, 'Voice design')
     const voice = request.prompt.trim().slice(0, 400)
     const seed = parseInt(hashText(`${voice}|${request.name ?? ''}`).slice(0, 7), 16) % 2_000_000_000
+    await checkPronunciationBeforeSend(request)
     const preview = await this.generate(apiKey, audioGenPrompt({ text: request.previewText.slice(0, 200), voice, referenced: false, ...(request.language !== undefined ? { language: request.language } : {}) }), undefined, seed, request.signal)
     // The description is the voice; the preview becomes the clip later lines imitate.
     return { voice, preview }
@@ -445,6 +458,7 @@ class QwenRealtimeTts implements TtsProvider {
     let last: TtsResult | undefined
     // An omni model occasionally answers the text instead of reading it; the transcript tells.
     for (let attempt = 0; attempt < 2; attempt++) {
+      await checkPronunciationBeforeSend(request)
       const result = await this.speak(apiKey, request, attempt > 0)
       last = result
       if (result.transcript === undefined || similarity(result.transcript, request.text) >= 0.72) return result

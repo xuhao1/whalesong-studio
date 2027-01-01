@@ -644,14 +644,14 @@ describe('audio drama', () => {
     expect(bed.llm.requests.length).toBe(llmCalls)
     expect(result).toMatchObject({ before: 6, after: 5, kept: 3 })
     expect(result.script.lines.map(line => [line.id, line.text, line.audio !== undefined])).toEqual([
-      ['l0', '更衣间的门开了一条缝。\n拍卖师探进半个头。', false],
-      ['l1', '零七。', true],
-      ['l2', '他说，', true],
-      ['l3', '上台。', true],
-      ['l4', '白页没有回答。', false],
+      ['l6', '更衣间的门开了一条缝。\n拍卖师探进半个头。', false],
+      ['l2', '零七。', true],
+      ['l3', '他说，', true],
+      ['l4', '上台。', true],
+      ['l5', '白页没有回答。', false],
     ])
     expect(result.script.lines[2]!.tag).toBe(true)
-    expect(result.script.cues.map(cue => [cue.id, cue.at])).toEqual([['c0', 'l0'], ['c1', 'l3']])
+    expect(result.script.cues.map(cue => [cue.id, cue.at])).toEqual([['c0', 'l6'], ['c1', 'l4']])
     expect(result.script.shape).toBe(2)
   })
 })

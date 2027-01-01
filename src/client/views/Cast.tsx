@@ -20,6 +20,7 @@ import { CardPhoto, CharacterCards, LIFE_MARK, ROLE_LABELS, type Lives } from '.
 import { lifeLine, LIFE_AWAY, type Life } from '../../shared/life'
 import { MAIN_LINE, ofLine } from '../../shared/types'
 import { useBookActions } from '../actions'
+import { NativeCastPitch } from '../native/Pitch'
 
 /** How many notes are shown before the rest fold away: what is said first is what matters most. */
 const ADVICE_SHOWN = 6
@@ -229,6 +230,7 @@ export function CastView() {
       {tab === 'cards' && plotLines.length === 0 && !picks.on && shown.length > 1 ? <div className="nv-cast-line"><span className="nv-spacer" /><LinePickBar picks={picks} listed={shown.map(card => card.id)} kind="characters" /></div> : null}
       {tab === 'cards' && picks.on ? <LinePickBar picks={picks} listed={shown.map(card => card.id)} kind="characters" /> : null}
 
+      {tab === 'cards' ? <NativeCastPitch /> : null}
       {tab === 'cards' ? <CharacterCards shown={shown} grouped={(filter.sort ?? 'weight') === 'weight'} searching={filter.query.trim().length > 0} lives={lives} picks={picks} /> : null}
 
       {tab === 'lives' ? (

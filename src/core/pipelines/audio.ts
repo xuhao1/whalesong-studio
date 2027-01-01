@@ -40,6 +40,19 @@ import { ProjectError } from '../project'
 import { audioScriptTask } from '../prompts'
 import { L, promptLanguage } from '../render'
 import { errorMessage, KeyedMutex, mapLimit, serializer } from '../util/async'
+import { audibleScript as pitchAudibleScript } from '../pitch/projection.mjs'
+import { annotatePronunciationCurrency } from '../pronunciation/currency.mjs'
+import { preparePronunciationChoice, bindPronunciationRequest } from '../pronunciation/providers.mjs'
+import { compileDelivery } from '../speech/recipe.mjs'
+import { capturePronunciationRecording } from '../pronunciation/recording.mjs'
+export { audiblePerformance, retryLocalPitch, pitchPreview, pitchProfileHash } from '../pitch/projection.mjs'
+export { readAuthorizedAudio, writeAuthorizedAudio, identityHash, sha256, resolvePitchAsset } from '../pitch/audible.mjs'
+export { normalizePitch, readWavInfo, renderPitchWav, RENDERER_VERSION } from '../pitch/renderer.mjs'
+
+/** Private Studio projection. Public readers must retain their explicit field whitelist. */
+export async function audibleScript(core: NovelCore, runtime: ProjectRuntime, script: AudioScript, signal?: AbortSignal, options?: {viewOnly?: boolean}): Promise<AudioScript> {
+  return await annotatePronunciationCurrency(core, runtime, script, await pitchAudibleScript(core, runtime, script, signal, options)) as AudioScript
+}
 
 export const AMBIENCE: Record<AmbiencePreset, [string, string]> = {
   none: ['无环境声（安静的室内）', 'silence (a quiet room)'],
@@ -90,7 +103,7 @@ export async function changeScript(project: Project, chapterId: string, change: 
 }
 
 /** Casting reads the book's voice sheet, picks, and writes it back: one chapter at a time, or two would give one voice to two people. */
-const castLocks = new KeyedMutex()
+export const castLocks = new KeyedMutex()
 
 /** Voice samples being made right now, by book and file: a second chapter asking for the same voice waits for the first one's sample. */
 const anchoring = new Map<string, Promise<PcmAudio | undefined>>()
@@ -455,18 +468,33 @@ export async function buildAudioScript(core: NovelCore, runtime: ProjectRuntime,
   }
   const firstBed = cues.find(cue => (cue.kind ?? 'bed') === 'bed')
   if (firstBed === undefined || firstBed.at !== 'l0') cues.unshift({ id: `c${cues.length}`, at: 'l0', kind: 'bed', ambience: firstBed?.ambience ?? 'none', intensity: 0.4 })
+  const draftedIds = lines.map(line => line.id)
   if (existing !== undefined) {
-    // Audio rendered for identical lines of the previous script is kept.
-    const byText = new Map(existing.lines.filter(line => line.audio !== undefined).map(line => [`${line.kind}|${line.speaker ?? ''}|${line.speakerName ?? ''}|${line.text}|${line.direction ?? ''}`, line]))
+    // Structured keys avoid delimiter collisions. Consume each historical take
+    // once, including authored delivery on lines that have not been recorded.
+    const exactSourceKey = (line: AudioLine): string => JSON.stringify([line.kind, line.speaker ?? null, line.speakerName ?? null, line.text, line.direction ?? null])
+    const byText = new Map<string, AudioLine[]>()
+    for (const previous of existing.lines) {
+      const key = exactSourceKey(previous)
+      byText.set(key, [...(byText.get(key) ?? []), previous])
+    }
+    const reserved = new Set(existing.lines.map(line => line.id))
+    const unmatched = []
     for (const line of lines) {
-      const previous = byText.get(`${line.kind}|${line.speaker ?? ''}|${line.speakerName ?? ''}|${line.text}|${line.direction ?? ''}`)
-      if (previous?.audio !== undefined) {
-        line.audio = previous.audio
-        if (previous.duration !== undefined) line.duration = previous.duration
-        if (previous.renderKey !== undefined) line.renderKey = previous.renderKey
-        if (previous.takes !== undefined) line.takes = previous.takes
-        if (previous.check !== undefined) line.check = previous.check
+      const previous = byText.get(exactSourceKey(line))?.shift()
+      if (!previous) { unmatched.push(line); continue }
+      line.id = previous.id
+      for (const key of ['audio', 'duration', 'renderKey', 'takes', 'check', 'heard', 'error', 'delivery', 'speechRecipeKey', 'selectedTakeId', 'rawAudio', 'rawRenderKey', 'pitch'] as const) {
+        if (previous[key] !== undefined) Object.assign(line, { [key]: previous[key] })
       }
+    }
+    // Allocate after reserving every historical identity, including later matches.
+    // Never rebind the paid operation journal to a position-based replacement ID.
+    let nextId = 0
+    for (const line of unmatched) {
+      while (reserved.has(`l${nextId}`)) nextId++
+      line.id = `l${nextId++}`
+      reserved.add(line.id)
     }
     // So are the sounds already generated for cues that say the same thing.
     const made = new Map(existing.cues.filter(cue => cue.audio !== undefined).map(cue => [cueKey(cue), cue]))
@@ -478,6 +506,8 @@ export async function buildAudioScript(core: NovelCore, runtime: ProjectRuntime,
       if (previous.renderKey !== undefined) cue.renderKey = previous.renderKey
     }
   }
+  const currentIds = new Map(draftedIds.map((id, at) => [id, lines[at]!.id]))
+  for (const cue of cues) cue.at = currentIds.get(cue.at) ?? cue.at
   // A passage the director could not deliver is cut by rule, which knows no speakers: say so, the script must not look finished when it is not.
   const failed = results.filter(block => block.reason !== undefined)
   const script: AudioScript = {
@@ -508,16 +538,20 @@ export async function reshapeAudioScript(runtime: ProjectRuntime, chapterRef: st
   const index = new Map(script.lines.map((line, at) => [line.id, at]))
   const tidy = tidyLines(script.lines.map(({ id: _id, skip: _skip, ...line }) => line))
   let kept = 0
+  // Reserve even retired IDs: an unchanged paid take keeps its journal scope.
+  const reserved = new Set(script.lines.map(line => line.id))
+  let nextId = 0
+  const allocate = (): string => { while (reserved.has(`l${nextId}`)) nextId++; const id = `l${nextId++}`; reserved.add(id); return id }
   const lines: AudioLine[] = tidy.lines.map((line, at) => {
     // A line that went through untouched is the same recording; anything joined is new text.
     const sources = script.lines.filter((_source, from) => tidy.map[from] === at)
     const same = sources.length === 1 && sources[0]!.text === line.text
     if (same && line.audio !== undefined) kept += 1
-    if (same) return { ...line, id: `l${at}` }
-    const { audio: _audio, duration: _duration, renderKey: _renderKey, takes: _takes, check: _check, heard: _heard, error: _error, ...rest } = line
-    return { ...rest, id: `l${at}` }
+    if (same) return { ...line, id: sources[0]!.id }
+    const { audio: _audio, duration: _duration, renderKey: _renderKey, takes: _takes, check: _check, heard: _heard, error: _error, rawAudio: _rawAudio, rawRenderKey: _rawRenderKey, selectedTakeId: _selectedTakeId, speechRecipeKey: _speechRecipeKey, pitch: _pitch, ...rest } = line
+    return { ...rest, id: allocate() }
   })
-  const cues = script.cues.map((cue, at) => ({ ...cue, id: cue.id ?? `c${at}`, at: `l${tidy.map[index.get(cue.at) ?? 0] ?? 0}` }))
+  const cues = script.cues.map((cue, at) => ({ ...cue, id: cue.id ?? `c${at}`, at: lines[tidy.map[index.get(cue.at) ?? 0] ?? 0]!.id }))
   const next: AudioScript = { ...script, shape: SCRIPT_SHAPE, updatedAt: new Date().toISOString(), lines, cues }
   await project.saveAudioScript(next)
   return { script: next, before: script.lines.length, after: lines.length, kept }
@@ -526,6 +560,10 @@ export async function reshapeAudioScript(runtime: ProjectRuntime, chapterRef: st
 function castFor(chapter: LocatedChapter, characters: CharacterCard[], text: string): CharacterCard[] {
   const planned = new Set(chapter.plan.characters ?? [])
   return characters.filter(card => planned.has(card.id) || [card.name, ...(card.aliases ?? [])].some(name => name.length > 0 && text.includes(name)))
+}
+
+export function speechRenderKey(settings: TtsSettings, choice: VoiceChoice, line: Pick<AudioLine, 'text'>): string {
+  return hashText([settings.provider, settings.model ?? '', choice.voice ?? '', choice.direction ?? '', line.text].join('|'))
 }
 
 export interface VoiceChoice {
@@ -643,10 +681,15 @@ export function voiceFor(line: Pick<AudioLine, 'kind' | 'speaker' | 'speakerName
     const text = parts.filter((part): part is string => part !== undefined && part.trim().length > 0).join('；')
     return text.length > 0 ? text : undefined
   }
+  const nativeDirection = (profile?: CharacterCard['voiceProfile'], narrator = false): string | undefined => {
+    const defined = (object: Record<string, unknown>): any => Object.fromEntries(Object.entries(object).filter(([, value]) => value !== undefined && value !== null))
+    const result = compileDelivery({ projectDefaults: defined({ instructions: settings.deliveryInstructions, delivery: settings.delivery }), ...(profile ? { profile } : narrator ? { narrator: defined({ instructions: settings.narratorInstructions, delivery: settings.narratorDelivery }) } : { profile: {} }), lineDelivery: line.direction ? { mode: 'append', value: { text: line.direction } } : { mode: 'inherit' } })
+    return result.effectiveStyle || undefined
+  }
   const inWords = describesVoices(settings.provider)
   const narrator = settings.narratorVoice ?? (inWords ? AUDIOGEN_NARRATOR : undefined)
   if (line.kind === 'narration' || (line.speaker === undefined && line.speakerName === undefined)) {
-    const direction = join(settings.narratorInstructions, line.direction)
+    const direction = settings.nativeSpeechDelivery ? nativeDirection(undefined, true) : join(settings.narratorInstructions, line.direction)
     return { ...(narrator !== undefined ? { voice: narrator } : {}), ...(direction !== undefined ? { direction } : {}) }
   }
   // A line with no card named is looked up by its speaker's name: the card may have come after the script, or the name came with its aliases.
@@ -670,7 +713,7 @@ export function voiceFor(line: Pick<AudioLine, 'kind' | 'speaker' | 'speakerName
       if (described === undefined && voice !== undefined) taken.set(card.id, voice)
     }
     // Where the voice itself is a description, who is speaking is already said.
-    const direction = join(!inWords && who !== undefined ? `角色：${who}` : undefined, profile?.instructions, inner, line.direction)
+    const direction = settings.nativeSpeechDelivery ? nativeDirection(profile ?? {}) : join(!inWords && who !== undefined ? `角色：${who}` : undefined, profile?.instructions, inner, line.direction)
     return {
       ...(voice !== undefined ? { voice } : {}),
       ...(direction !== undefined ? { direction } : {}),
@@ -690,7 +733,7 @@ export function voiceFor(line: Pick<AudioLine, 'kind' | 'speaker' | 'speakerName
     voice = configured !== undefined && !used.has(configured) ? configured : from.length > 0 ? from[parseInt(hashText(name).slice(0, 6), 16) % from.length]!.id : configured
     if (voice !== undefined && name.length > 0) extras.set(name, voice)
   }
-  const direction = join(!inWords && who !== undefined ? `角色：${who}` : undefined, inner, line.direction)
+  const direction = settings.nativeSpeechDelivery ? nativeDirection({}) : join(!inWords && who !== undefined ? `角色：${who}` : undefined, inner, line.direction)
   return { ...(voice !== undefined ? { voice } : {}), ...(direction !== undefined ? { direction } : {}) }
 }
 
@@ -803,14 +846,14 @@ export function voiceBank(core: NovelCore, runtime: ProjectRuntime, provider: Tt
 /** The synthesis request for a line once its voice is decided. */
 export async function speechRequest(choice: VoiceChoice, text: string, language: string, reference: (choice: VoiceChoice) => Promise<PcmAudio | undefined>, signal?: AbortSignal): Promise<TtsRequest> {
   const clip = await reference(choice)
-  return {
+  return bindPronunciationRequest(choice, {
     text,
     ...(choice.voice !== undefined ? { voice: choice.voice } : {}),
     ...(choice.direction !== undefined ? { direction: choice.direction } : {}),
     ...(clip !== undefined ? { reference: clip } : {}),
     language,
     ...(signal !== undefined ? { signal } : {}),
-  }
+  })
 }
 
 /** How many more takes a line gets when the first does not pass, unless the settings say otherwise. */
@@ -997,11 +1040,14 @@ export async function synthesizeChapter(core: NovelCore, runtime: ProjectRuntime
   // The sheet is read, cast from and written back in one go: chapters voiced side by side cast one after the other.
   const { cast, plan } = await castLocks.run(project.root, async () => {
     const cast = await openCast(project, settings)
-    const plan = script.lines.filter(line => !isSkipped(line, settings)).map((line) => {
-      const choice = voiceFor(line, characters, settings, cast.taken, cast.extras)
+    const plan = await Promise.all(script.lines.filter(line => !isSkipped(line, settings)).map(async (line) => {
+      const baseChoice = voiceFor(line, characters, settings, cast.taken, cast.extras)
+      // Match actual spoken words across all voices; speaker identity is not mention identity.
+      const choice = await preparePronunciationChoice(project, settings, baseChoice, line, {source: {type: 'script', id: script.chapterId, chapterId: script.chapterId, lineId: line.id}, context: {chapterId: script.chapterId, language: manifest.language}})
       const renderKey = hashText([settings.provider, settings.model ?? '', choice.voice ?? '', choice.direction ?? '', line.text].join('|'))
-      return { line, choice, renderKey }
-    })
+      const baseRenderKey = hashText([settings.provider, settings.model ?? '', baseChoice.voice ?? '', baseChoice.direction ?? '', line.text].join('|'))
+      return { line, choice, renderKey, baseRenderKey }
+    }))
     // What was just cast is kept before the first word is spoken: a render that is stopped has still decided who sounds like whom.
     await cast.save()
     return { cast, plan }
@@ -1027,7 +1073,13 @@ export async function synthesizeChapter(core: NovelCore, runtime: ProjectRuntime
     report()
   }, ears)
   const wanted = params.lines !== undefined ? new Set(params.lines) : undefined
-  const stale = (item: typeof plan[number]): boolean => params.force === true || item.line.audio === undefined || item.line.renderKey !== item.renderKey
+  const stale = (item: typeof plan[number]): boolean => {
+    if (params.force === true || item.line.audio === undefined) return true
+    const recorded = (item.line as AudioLine & {pronunciationRecording?: {baseRenderKey?: string}}).pronunciationRecording
+    // Dictionary guidance alone never buys another take. Preserve upstream recasting
+    // behavior only when the independently captured pre-dictionary recipe changes.
+    return recorded ? recorded.baseRenderKey !== undefined && recorded.baseRenderKey !== item.baseRenderKey : item.line.renderKey !== item.baseRenderKey
+  }
   const todo = plan.filter(item => (wanted === undefined || wanted.has(item.line.id)) && stale(item))
   const updates = new Map<string, Partial<AudioLine>>()
 
@@ -1087,7 +1139,7 @@ export async function synthesizeChapter(core: NovelCore, runtime: ProjectRuntime
     if (saved !== undefined) script = saved
   })
   // As many lines wait at the booth door as may be inside at once; the gate behind it counts over every chapter being voiced.
-  await mapLimit(todo, await core.parallelFor('speech', runtime), async ({ line, choice, renderKey }) => {
+  await mapLimit(todo, await core.parallelFor('speech', runtime), async ({ line, choice, renderKey, baseRenderKey }) => {
     const label = `${who(line)}「${clipText(line.text, 16, '…')}」`
     // In the booth from the moment the line is actually sent, not from when it joined the queue.
     const enter = (): void => {
@@ -1105,11 +1157,16 @@ export async function synthesizeChapter(core: NovelCore, runtime: ProjectRuntime
           report()
         },
       })
-      const path = await project.writeAsset(`audio/${script.chapterId}/${line.id}-${renderKey.slice(0, 8)}.wav`, encodeWav(take.audio))
+      const bytes = encodeWav(take.audio)
+      const path = await project.writeAsset(`audio/${script.chapterId}/${line.id}-${renderKey.slice(0, 8)}.wav`, bytes)
+      const linked = relinked.get(line.id)
+      const recordingLine = linked ? {...line, speaker: linked.id, speakerName: linked.name} : line
+      const pronunciationRecording = await capturePronunciationRecording(project, settings, choice, recordingLine, characters, path, bytes, renderKey, baseRenderKey)
       updates.set(line.id, {
         audio: path,
         duration: Number(durationOf(take.audio).toFixed(2)),
         renderKey,
+        ...{pronunciationRecording},
         error: undefined,
         takes: take.takes > 1 ? take.takes : undefined,
         check: take.verdict.issues.length > 0 ? take.verdict.issues : undefined,
@@ -1160,12 +1217,14 @@ function stripUnset(line: AudioLine): AudioLine {
 }
 
 /** Join a chapter's rendered lines into one WAV file under `assets/audio/`. */
-export async function exportChapterAudio(runtime: ProjectRuntime, chapterRef: string, settings: Pick<TtsSettings, 'speechTags'> = {}): Promise<{ path: string; duration: number; missing: number }> {
+export async function exportChapterAudio(runtime: ProjectRuntime, chapterRef: string, settings: Pick<TtsSettings, 'speechTags' | 'narratorPitchSemitones'> = {}, core?: NovelCore): Promise<{ path: string; duration: number; missing: number }> {
   const { project } = runtime
   const chapter = await project.findChapter(chapterRef)
   if (chapter === undefined) throw new ProjectError('novel/not-found', `no chapter matches "${chapterRef}"`)
-  const script = await project.audioScript(chapter.plan.id)
+  let script = await project.audioScript(chapter.plan.id)
   if (script === undefined) throw new ProjectError('novel/empty', 'this chapter has no audio script yet')
+  if (core !== undefined) script = await audibleScript(core, runtime, script) as AudioScript
+  else if (settings.narratorPitchSemitones || (await project.characters()).some(card => card.voiceProfile?.pitchSemitones)) throw new ProjectError('novel/invalid', 'Pitch-aware export requires the core context')
   const segments: { audio: PcmAudio; gapSeconds: number }[] = []
   let missing = 0
   for (const line of script.lines) {
@@ -1203,16 +1262,17 @@ export async function audition(core: NovelCore, runtime: ProjectRuntime, params:
   const narrator = settings.narratorVoice ?? (describesVoices(settings.provider) ? AUDIOGEN_NARRATOR : undefined)
   const card = params.voice === undefined && params.character !== undefined ? await runtime.project.findCharacter(params.character) : undefined
   // A character is heard exactly as a line of theirs would be: same casting, same baseline delivery.
-  const choice: VoiceChoice = card !== undefined
+  const baseChoice: VoiceChoice = card !== undefined
     ? voiceFor({ kind: 'dialogue', speaker: card.id, speakerName: card.name, ...(params.direction !== undefined ? { direction: params.direction } : {}) }, await runtime.project.characters(), settings, cast.taken, cast.extras)
     : { ...((params.voice ?? narrator) !== undefined ? { voice: (params.voice ?? narrator)! } : {}), ...(params.direction !== undefined ? { direction: params.direction } : {}) }
+  const text = params.text.slice(0, 300)
+  const choice = await preparePronunciationChoice(runtime.project, settings, baseChoice, text, {context: {language: manifest.language, ...(card ? {speaker: {type: 'character', id: card.id}} : params.voice === undefined ? {speaker: {type: 'narrator', id: 'narrator'}} : {})}})
   const voice = choice.voice
   task.job?.progress(0, 2, L(lang, '准备声音…', 'getting the voice ready…'))
   const ears = await earsFor(core, runtime)
   const reference = voiceBank(core, runtime, provider, settings, manifest.language, task.signal, (_voice, phase) => {
     if (phase === 'start') task.job?.progress(0, 2, L(lang, '这个声音第一次用，先给它录一段样带（只做一次）…', 'first use of this voice: recording its reel (once)…'))
   }, ears)
-  const text = params.text.slice(0, 300)
   const request = await speechRequest(choice, text, manifest.language, reference, task.signal)
   task.job?.progress(1, 2, L(lang, '正在生成试听语音…', 'speaking the sample…'))
   const take = await speakChecked(provider, request, { ears, retakes: Math.min(1, retakesOf(settings)) })

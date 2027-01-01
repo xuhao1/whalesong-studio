@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+import { pronunciationEntityChanged } from '../pronunciation/lifecycle.mjs'
 /**
  * The cast of a book, made from what its chapters say.
  *
@@ -252,7 +253,10 @@ export async function mergeCast(core: NovelCore, runtime: ProjectRuntime, task: 
         const aliases = [...new Set([...(target.aliases ?? []), sighting.name, ...(sighting.card?.aliases ?? [])])].filter(alias => !sameName(alias, target.name))
         await project.saveCharacter({ id: target.id, aliases })
         // The thin card under this name, if there is one, goes: nobody worked on it, and the person has a card.
-        if (sighting.card !== undefined) await project.deleteCharacter(sighting.card.id)
+        if (sighting.card !== undefined) {
+          await pronunciationEntityChanged(project, {action: 'merge', type: 'character', fromIds: [sighting.card.id], intoId: target.id}, task)
+          await project.deleteCharacter(sighting.card.id)
+        }
         result.merged += 1
       }
       })
@@ -385,6 +389,7 @@ export async function foldAliases(core: NovelCore, runtime: ProjectRuntime, task
         if (!isThinCard(other)) continue
         const aliases = [...new Set([...(keep.aliases ?? []), other.name, ...(other.aliases ?? [])])].filter(alias => !sameName(alias, keep!.name))
         await project.saveCharacter({ id: keep.id, aliases })
+        await pronunciationEntityChanged(project, {action: 'merge', type: 'character', fromIds: [other.id], intoId: keep.id}, task)
         await project.deleteCharacter(other.id)
         merged += 1
       }

@@ -45,6 +45,8 @@ import { changedBy, changing } from './cause'
 import { getAt, isRecord, said, unversioned } from '../shared/history'
 import { PlainFiles, readStub, SealedFiles, type FileStore } from './util/vault'
 import { threadWithout } from './plans'
+import { pronunciationSourceSaved, pronunciationScriptSaved, pronunciationPlaySaved, pronunciationEntityChanged } from './pronunciation/lifecycle.mjs'
+import { currentPronunciationJob } from './pronunciation/job.mjs'
 
 export const MANIFEST_FILE = 'novel.json'
 const OUTLINE_FILE = 'outline.json'
@@ -215,7 +217,7 @@ export class Project {
   private revisionValue = 1
   private readonly listeners = new Set<ChangeListener>()
   private readonly cache = new Map<string, CachedDoc<unknown>>()
-  private readonly mutex = new KeyedMutex()
+  readonly mutex = new KeyedMutex()
   private watcher: FSWatcher | undefined
   private watchTimer: NodeJS.Timeout | undefined
   /**
@@ -437,7 +439,7 @@ export class Project {
     if (notify) this.touch()
   }
 
-  private async writeDoc(path: string, value: unknown, notify = true): Promise<void> {
+  async writeDoc(path: string, value: unknown, notify = true): Promise<void> {
     await this.write(path, `${JSON.stringify(value, null, 2)}\n`, notify)
   }
 
@@ -927,6 +929,7 @@ export class Project {
       await this.settleSheets(merged, existing, isPlainRecord(input.visual) ? input.visual : undefined)
       const { notes, ...data } = merged
       await this.saveCard('characters', id, data, notes)
+      if (!existing || existing.name !== merged.name || JSON.stringify(existing.aliases) !== JSON.stringify(merged.aliases)) await pronunciationSourceSaved(this, { type: 'character', id }, currentPronunciationJob())
       return merged
     })
   }
@@ -1044,6 +1047,7 @@ export class Project {
     await this.keepRemoved('character', 'characters', card.id)
     await this.remove(this.path('bible', 'characters', `${card.id}.md`))
     await this.dropTiesOf({ type: 'character', id: card.id })
+    await pronunciationEntityChanged(this, { action: 'delete', type: 'character', fromIds: [card.id] }, currentPronunciationJob())
     return true
   }
 
@@ -1232,6 +1236,7 @@ export class Project {
       this.settleArt(merged, existing, input as Record<string, unknown>)
       const { body, ...data } = merged
       await this.saveCard('world', id, data, body)
+      if (!existing || existing.name !== merged.name || JSON.stringify(existing.aliases) !== JSON.stringify(merged.aliases)) await pronunciationSourceSaved(this, { type: 'world', id }, currentPronunciationJob())
       return merged
     })
   }
@@ -1282,6 +1287,7 @@ export class Project {
     await this.keepRemoved('world', 'world', entry.id)
     await this.remove(this.path('bible', 'world', `${entry.id}.md`))
     await this.dropTiesOf({ type: 'world', id: entry.id })
+    await pronunciationEntityChanged(this, { action: 'delete', type: 'world', fromIds: [entry.id] }, currentPronunciationJob())
     return true
   }
 
@@ -1371,6 +1377,7 @@ export class Project {
       await this.updateState<IllustrationInfo[]>(['illustrations.json'], [], current => current.map(item => ((item.kind === 'location' || item.kind === 'item') && item.target !== undefined && gone.has(item.target) ? { ...item, target: keep.id } : item)))
     }
     for (const other of folded) await this.remove(this.path('bible', 'world', `${other.id}.md`))
+    await pronunciationEntityChanged(this, { action: 'merge', type: 'world', fromIds: folded.map(other => other.id), intoId: keep.id }, currentPronunciationJob())
     return { entry, folded: folded.map(other => other.name), ties: moved }
   }
 
@@ -1885,6 +1892,7 @@ export class Project {
       created = { ...stripUndefined(input), id, title: input.title.trim(), status: input.status ?? (input.synopsis !== undefined ? 'outlined' : 'idea') }
       insertChapter(draft, created, where)
     })
+    await pronunciationSourceSaved(this, {type: 'plan', id: created.id, chapterId: created.id}, currentPronunciationJob())
     return created
   }
 
@@ -1907,6 +1915,7 @@ export class Project {
         holder.chapters[index] = updated
       }
     })
+    if (['title', 'synopsis', 'notes', 'beats'].some(key => key in patch)) await pronunciationSourceSaved(this, {type: 'plan', id: updated.id, chapterId: updated.id}, currentPronunciationJob())
     return updated
   }
 
@@ -2352,6 +2361,7 @@ export class Project {
         const status = options.status ?? (next.length === 0 ? located.plan.status : promote(located.plan.status))
         if (status !== located.plan.status) await this.updateChapter(id, { status })
       }
+      await pronunciationSourceSaved(this, { type: 'manuscript', id, chapterId: id }, currentPronunciationJob())
       return { words: countWords(proseOnly(next)), changed: true }
     })
   }
@@ -2912,8 +2922,10 @@ export class Project {
   }
 
   async saveAudioScript(script: AudioScript, notify = true): Promise<void> {
-    await this.keepDoc('script', script.chapterId, await this.audioScript(script.chapterId), script)
+    const previous = await this.audioScript(script.chapterId)
+    await this.keepDoc('script', script.chapterId, previous, script)
     await this.writeState(['audio', `${script.chapterId}.json`], script, notify)
+    await pronunciationScriptSaved(this, script, currentPronunciationJob(), previous)
   }
 
   /**
@@ -3048,7 +3060,9 @@ export class Project {
   }
 
   async savePlaySession(session: PlaySession): Promise<void> {
+    const previous = await this.playSession(session.id)
     await this.writeState(['play', `${session.id}.json`], { ...session, updatedAt: new Date().toISOString() })
+    await pronunciationPlaySaved(this, session, currentPronunciationJob(), previous)
   }
 
   async deletePlaySession(id: string): Promise<void> {

@@ -19,6 +19,10 @@ import { NeedsSetup } from '../views/Settings'
 import type { LinePlayer, PlayerOptions, PlayerState } from './player'
 import { HistoryButton } from '../History'
 import { SpeechTrialDialog } from '../Trial'
+import { NativeSpeechLine, NativeSpeechChapter } from '../native/controls'
+import { useNativeSpeech } from '../native/useNative'
+import { speechAudio } from '../native/audio'
+import { speechAvailability } from '../native/policy'
 
 export { formatDuration, usePlayerOptions }
 
@@ -138,11 +142,13 @@ export function AudioDesk({ chapter, view, job, player, onBody, onChanged }: {
   const [comparing, setComparing] = useState(false)
   const { busy, run } = useAction()
   const confirmScript = useConfirm()
+  const native = useNativeSpeech()
   const script = view.script
   const all = script?.lines ?? []
   // Lines left unspoken — "he said" between two voices — are not waiting for a voice.
   const lines = all.filter(line => line.skip !== true)
   const unspoken = all.length - lines.length
+  const availability = speechAvailability(lines)
   const voiced = lines.filter(line => line.audio !== undefined).length
   const failed = lines.filter(line => line.error !== undefined).length
   const flagged = lines.filter(line => line.check !== undefined).length
@@ -223,13 +229,13 @@ export function AudioDesk({ chapter, view, job, player, onBody, onChanged }: {
         {view.stale ? <Chip tone="amber" title={t('正文在脚本生成之后改过', 'The text changed after this script was made')}>{t('脚本已过期', 'Script is stale')}</Chip> : null}
       </div>
       <div className="nv-row-wrap">
-        {incomplete
+        {incomplete && !native
           ? <Button variant="primary" icon="headphones" busy={job?.batch === true || (script === undefined && synthesizing)} disabled={working} pending={t('正在生成有声版…', 'Making the audio version…')} onClick={makeAll} title={soundReady ? t('脚本、配音、声音一次做完', 'Script, voices and sound in one go') : t('脚本、配音一次做完', 'Script and voices in one go')}>{script === undefined ? t('一键生成有声版', 'Make the audio version') : t('一键补齐配音和声音', 'Finish voices and sound')}</Button>
           : null}
         {script === undefined || view.stale
           ? <Button variant={script === undefined ? 'outline' : 'primary'} icon="sparkles" busy={directing} disabled={working} pending={t('正在编排脚本…', 'Directing the script…')} onClick={() => start('audio.build', { force: view.stale })}>{script === undefined ? t('只编排脚本', 'Direct the script only') : t('按新正文重排脚本', 'Redo the script')}</Button>
           : null}
-        {script !== undefined ? <Button icon="mic" busy={synthesizing} disabled={working} pending={t('正在合成…', 'Voicing…')} onClick={() => start('audio.synthesize')}>{voiced === 0 ? t('只合成语音', 'Voices only') : voiced < lines.length ? t(`合成剩余 ${lines.length - voiced} 句`, `Synthesize the other ${lines.length - voiced}`) : t('听检并补合成', 'Check and repair')}</Button> : null}
+        {script !== undefined && !native ? <Button icon="mic" busy={synthesizing} disabled={working} pending={t('正在合成…', 'Voicing…')} onClick={() => start('audio.synthesize')}>{voiced === 0 ? t('只合成语音', 'Voices only') : voiced < lines.length ? t(`合成剩余 ${lines.length - voiced} 句`, `Synthesize the other ${lines.length - voiced}`) : t('听检并补合成', 'Check and repair')}</Button> : null}
         {script !== undefined && toMake.length > 0 ? (
           <Button icon="volume" busy={sounding} disabled={working} pending={t('正在生成声音…', 'Making sounds…')} onClick={() => makeSound(made >= toMake.length)} title={view.sound !== undefined ? t(`用 ${view.sound.model} 生成环境声、音效和配乐${view.sound.shared ? '（沿用语音的设置）' : ''}`, `Make ambience, effects and music with ${view.sound.model}${view.sound.shared ? ' (the speech setup)' : ''}`) : t('还没有能生成声音的模型——点一下去设置', 'Nothing can make sound yet — click to set it up')}>{made === 0 ? t(`生成声音（${toMake.length} 处）`, `Make the sounds (${toMake.length})`) : made < toMake.length ? t(`生成剩余 ${toMake.length - made} 处声音`, `Make the other ${toMake.length - made} sounds`) : t('重新生成声音', 'Make the sounds again')}</Button>
         ) : null}
@@ -249,6 +255,9 @@ export function AudioDesk({ chapter, view, job, player, onBody, onChanged }: {
         <span className="nv-spacer" />
         <HistoryButton kind="script" id={chapter.id} name={t(`第 ${chapter.index} 章 · 有声脚本`, `Chapter ${chapter.index} — the audio script`)} onRestored={onChanged} />
       </div>
+      {native && availability.unrecorded > 0 ? <p className="nv-note">{t(`${availability.unrecorded} 句尚未录音，播放时静音。播放和打开控件不生成语音。`, `${availability.unrecorded} unrecorded lines will be silent. Playback and opening controls never generate speech.`)}</p> : null}
+      {native && availability.unavailable > 0 ? <p className="nv-note is-warn">{t(`${availability.unavailable} 个已有录音的本地音频不可用；请检查本地音高，不会自动重录。`, `${availability.unavailable} existing recordings have unavailable local audio; review local pitch. They are never automatically retaken.`)}</p> : null}
+      {native && script !== undefined ? <NativeSpeechChapter key={`${root}:${chapter.id}`} chapter={chapter.id} player={player} onChanged={onChanged} /> : null}
       <NeedsSetup what="tts">{t('编排脚本不需要它，合成人声才需要。', 'Directing the script works without it; voicing the lines needs it.')}</NeedsSetup>
       {job !== undefined ? <JobProgress job={job} synthesizing={synthesizing} sounding={sounding} onStop={() => { void controller.cancelJob(job.id) }} /> : null}
       {job === undefined && batch !== undefined ? <p className="nv-note"><Spinner size={12} /> {t('批量制作正在处理这一章。', 'A batch is working on this chapter.')} <button type="button" className="nv-link" onClick={() => { controller.navigate({ view: 'stage', tab: 'production' }) }}>{t('看整体进度', 'See the whole batch')}</button></p> : null}
@@ -326,6 +335,7 @@ export function ScriptTable({ chapter, lines, cues, state, player, job, sound, o
   const t = useT()
   const { project, root } = useProject()
   const mediaUrl = useMediaUrl()
+  const native = useNativeSpeech()
   const [editing, setEditing] = useState<AudioLine | undefined>()
   const [cueEdit, setCueEdit] = useState<{ cue?: AudioCue; at: string } | undefined>()
   const cuesAt = new Map<string, AudioCue[]>()
@@ -381,7 +391,7 @@ export function ScriptTable({ chapter, lines, cues, state, player, job, sound, o
                 )
               })}
               <div className="nv-line-row">
-                <button type="button" className="nv-line-play" disabled={skipped} onClick={() => { if (current && state.status === 'playing') player.pause(); else player.play(index) }} title={skipped ? t('这一行不念', 'This line is not spoken') : t('从这一句播放', 'Play from here')}>
+                <button type="button" className="nv-line-play" disabled={skipped} onClick={() => { speechAudio.stop(); if (current && state.status === 'playing') player.pause(); else player.play(index) }} title={skipped ? t('这一行不念', 'This line is not spoken') : t('从这一句播放', 'Play from here')}>
                   <Icon name={current && state.status === 'playing' ? 'pause' : 'play'} size={12} />
                 </button>
                 <div className="nv-line-body">
@@ -398,6 +408,7 @@ export function ScriptTable({ chapter, lines, cues, state, player, job, sound, o
                     {tools && !skipped && !inBooth.has(line.id) && line.check !== undefined ? line.check.map(issue => <Chip key={issue} tone="amber" title={[t(TAKE_ISSUE_HINT[issue][0], TAKE_ISSUE_HINT[issue][1]), heardSays(line, t)].filter(Boolean).join('\n')}>{t(...TAKE_ISSUE[issue])}</Chip>) : null}
                   </div>
                   <p>{line.text}</p>
+                  {tools && native && !skipped ? <NativeSpeechLine key={`${root}:${chapter.id}:${line.id}`} line={line} chapter={chapter.id} player={player} onChanged={onChanged} /> : null}
                 </div>
                 {tools ? (
                 <div className="nv-line-tools">
@@ -406,7 +417,7 @@ export function ScriptTable({ chapter, lines, cues, state, player, job, sound, o
                     : line.kind === 'narration' ? <Button size="sm" variant="ghost" icon="mute" pending={t('正在改…', 'Changing…')} onClick={() => voice(line, false)} title={t('这一行不念', 'Leave this line unspoken')} /> : null}
                   <Button size="sm" variant="ghost" icon="plus" onClick={() => { setCueEdit({ at: line.id }) }} title={t('在这一行加一处声音', 'Add a sound at this line')} />
                   <Button size="sm" variant="ghost" icon="pen" onClick={() => { setEditing(line) }} title={t('修改这一句', 'Edit this line')} />
-                  {skipped ? null : <Button size="sm" variant="ghost" icon="mic" disabled={job !== undefined} pending={t('正在开始重念…', 'Starting the retake…')} onClick={() => retake(line)} title={t('把这一句再念一次', 'Speak this line again')} />}
+                  {skipped || native ? null : <Button size="sm" variant="ghost" icon="mic" disabled={job !== undefined} pending={t('正在开始重念…', 'Starting the retake…')} onClick={() => retake(line)} title={t('把这一句再念一次', 'Speak this line again')} />}
                 </div>
                 ) : null}
               </div>
